@@ -1,0 +1,48 @@
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Environment files. Every `.env*` file is ignored so a future `.env.production`
+# or `.env.staging` cannot be committed by accident. `.env.example` is the only
+# exception and must never contain real values.
+.env
+.env.*
+!.env.example
+
+# A bare `env` file (no dot) was found in the working tree holding local Supabase
+# settings. It is not the name Vite reads, but it must not be committed either.
+env
+env.*
+
+# Local Gemini credentials and generated voice samples
+.env_text\ to\ speed
+voice-samples/
+
+# Local logs written during audits/builds
+*.log
+.build.log
+.audit.log
+.dep.log
+.gitfiles.log
+.vercel
+.env*
+supabase/.temp/

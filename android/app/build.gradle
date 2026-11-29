@@ -1,0 +1,104 @@
+apply plugin: 'com.android.application'
+
+def releaseSigningPropertyNames = [
+    storeFile: 'DEEP_SIGNAL_UPLOAD_KEYSTORE',
+    storePassword: 'DEEP_SIGNAL_UPLOAD_STORE_PASSWORD',
+    keyAlias: 'DEEP_SIGNAL_UPLOAD_KEY_ALIAS',
+    keyPassword: 'DEEP_SIGNAL_UPLOAD_KEY_PASSWORD',
+]
+def releaseSigningValues = releaseSigningPropertyNames.collectEntries { key, propertyName ->
+    [key, providers.gradleProperty(propertyName)
+        .orElse(providers.environmentVariable(propertyName)).getOrNull()]
+}
+def releaseSigningConfigured = releaseSigningValues.values().every { value ->
+    value != null && !value.trim().isEmpty()
+}
+
+android {
+    namespace = "com.deep_signal.lite"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.deep_signal.lite"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        release {
+            if (releaseSigningConfigured) {
+                storeFile file(releaseSigningValues.storeFile)
+                storePassword releaseSigningValues.storePassword
+                keyAlias releaseSigningValues.keyAlias
+                keyPassword releaseSigningValues.keyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (releaseSigningConfigured) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+def verifyReleaseSigning = tasks.register('verifyReleaseSigning') {
+    doLast {
+        def missingProperties = releaseSigningValues.findAll { name, value ->
+            value == null || value.trim().isEmpty()
+        }.keySet().collect { name -> releaseSigningPropertyNames[name] }
+        if (!missingProperties.isEmpty()) {
+            throw new GradleException(
+                "Release signing is required. Configure these protected Gradle properties or environment variables: ${missingProperties.join(', ')}"
+            )
+        }
+        if (!file(releaseSigningValues.storeFile).isFile()) {
+            throw new GradleException('The configured release keystore file is not available.')
+        }
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name in ['bundleRelease', 'packageRelease']) {
+        task.dependsOn(verifyReleaseSigning)
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
