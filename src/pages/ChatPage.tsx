@@ -1,13 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { useMessages } from '@/context/MessagesContext';
 import { useDirectCall } from '@/hooks/useDirectCall';
 import AnimatedAvatar from '@/components/AnimatedAvatar';
 import Handle from '@/components/Handle';
-import { Send, ArrowLeft, Loader2, MessageCircle, Mic, AudioLines, Video, VideoOff, MicOff, PhoneOff, PhoneCall, Smartphone, Search, X, PhoneIncoming } from 'lucide-react';
+import { Send, ArrowLeft, Loader2, MessageCircle, Mic, AudioLines, Video, VideoOff, MicOff, PhoneOff, PhoneCall, Search, X, PhoneIncoming, Star, UserRoundPlus } from 'lucide-react';
 import { formatTime } from '@/utils/format';
 import type { Profile, Message } from '@/types';
 import { useModalScrollLock } from '@/hooks/useModalLayer';
@@ -79,6 +79,15 @@ export default function ChatPage() {
   const { refreshUnread } = useMessages();
   const { userId: activeUserId } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const messengerState = location.state as { messengerReturnTo?: unknown } | null;
+  const messengerReturnTo = typeof messengerState?.messengerReturnTo === 'string'
+    && messengerState.messengerReturnTo.startsWith('/')
+    && !messengerState.messengerReturnTo.startsWith('//')
+    && !messengerState.messengerReturnTo.startsWith('/chat')
+    && !messengerState.messengerReturnTo.startsWith('/messenger')
+    ? messengerState.messengerReturnTo
+    : '/feed';
   const [conversations, setConversations] = useState<{ otherUser: Profile; lastMessage: Message | null; unreadCount: number }[]>([]);
   const [hasMoreConversations, setHasMoreConversations] = useState(false);
   const [olderConversationsLoading, setOlderConversationsLoading] = useState(false);
@@ -97,6 +106,10 @@ export default function ChatPage() {
   const [audioFilter, setAudioFilter] = useState<'natural' | 'warm' | 'bright'>('natural');
   const [voiceError, setVoiceError] = useState<TranslationKey | null>(null);
   const [conversationSearch, setConversationSearch] = useState('');
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'favorites' | 'unread' | 'blocked'>('all');
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => new Set());
+  const [blockedPeople, setBlockedPeople] = useState<Profile[]>([]);
+  const [inboxMetadataError, setInboxMetadataError] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messageRequestRef = useRef(0);
   const conversationRequestRef = useRef(0);
@@ -112,9 +125,109 @@ export default function ChatPage() {
   const directCall = useDirectCall(user?.id, activeUserId);
   const t = (key: TranslationKey) => translate(getStoredLanguage(), key);
 
-  const filteredConversations = conversations.filter(({ otherUser }) =>
-    `${otherUser.username} ${otherUser.full_name ?? ''}`.toLocaleLowerCase().includes(conversationSearch.trim().toLocaleLowerCase())
+  const markMessagesRead = useCallback(async (messageIds: string[]) => {
+    if (!user || messageIds.length === 0) return;
+    const sendReceipt = readBooleanPreference('readReceipts');
+    const { error } = await supabase.rpc('mark_messenger_messages_read', {
+      p_message_ids: messageIds,
+      p_send_receipt: sendReceipt,
+    });
+    if (error) {
+      console.error('Messages could not be marked as read:', error);
+      return;
+    }
+    if (sendReceipt) {
+      const readAt = new Date().toISOString();
+      setMessages((previous) => previous.map((message) =>
+        messageIds.includes(message.id) ? { ...message, read_at: readAt } : message
+      ));
+    }
+    await refreshUnread();
+  }, [refreshUnread, user]);
+
+  const filteredConversations = conversations.filter(({ otherUser, unreadCount }) => {
+    const matchesSearch = `${otherUser.username} ${otherUser.full_name ?? ''}`
+      .toLocaleLowerCase()
+      .includes(conversationSearch.trim().toLocaleLowerCase());
+    if (!matchesSearch) return false;
+    if (inboxFilter === 'favorites') return favoriteIds.has(otherUser.id);
+    if (inboxFilter === 'unread') return unreadCount > 0;
+    return inboxFilter === 'all';
+  });
+  const filteredBlockedPeople = blockedPeople.filter((person) =>
+    `${person.username} ${person.full_name ?? ''}`.toLocaleLowerCase().includes(conversationSearch.trim().toLocaleLowerCase())
   );
+
+  const refreshInboxMetadata = useCallback(async () => {
+    if (!user) {
+      setFavoriteIds(new Set());
+      setBlockedPeople([]);
+      return;
+    }
+    const [favoritesResult, blockedResult] = await Promise.all([
+      supabase.from('messenger_favorites').select('partner_id').eq('owner_id', user.id),
+      supabase.from('user_blocks')
+        .select('blocked_id, blocked_username, blocked_full_name, blocked_avatar_url')
+        .eq('blocker_id', user.id),
+    ]);
+    const errors = [favoritesResult.error, blockedResult.error].filter(Boolean);
+    if (errors.length) {
+      console.error('Messenger inbox filters could not be loaded:', errors);
+      setInboxMetadataError('تعذر تحميل المفضلة أو قائمة الحظر. تحقق من تحديث قاعدة البيانات.');
+    } else {
+      setInboxMetadataError('');
+    }
+    if (!favoritesResult.error) {
+      setFavoriteIds(new Set((favoritesResult.data ?? []).map((row) => row.partner_id)));
+    }
+    if (!blockedResult.error) {
+      setBlockedPeople((blockedResult.data ?? []).map((row) => ({
+        id: row.blocked_id,
+        username: row.blocked_username,
+        full_name: row.blocked_full_name,
+        avatar_url: row.blocked_avatar_url,
+        bio: null,
+        created_at: '',
+      })));
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void refreshInboxMetadata();
+  }, [refreshInboxMetadata]);
+
+  const toggleFavorite = async (partnerId: string) => {
+    if (!user) return;
+    const isFavorite = favoriteIds.has(partnerId);
+    const { error } = isFavorite
+      ? await supabase.from('messenger_favorites').delete().eq('owner_id', user.id).eq('partner_id', partnerId)
+      : await supabase.from('messenger_favorites').insert({ owner_id: user.id, partner_id: partnerId });
+    if (error) {
+      console.error('Messenger favorite could not be updated:', error);
+      setInboxMetadataError('تعذر تحديث المفضلة. تحقق من الاتصال ثم أعد المحاولة.');
+      return;
+    }
+    setFavoriteIds((previous) => {
+      const next = new Set(previous);
+      if (isFavorite) next.delete(partnerId);
+      else next.add(partnerId);
+      return next;
+    });
+  };
+
+  const unblockUser = async (blockedId: string) => {
+    if (!user) return;
+    const { error } = await supabase.from('user_blocks')
+      .delete()
+      .eq('blocker_id', user.id)
+      .eq('blocked_id', blockedId);
+    if (error) {
+      console.error('Blocked Messenger contact could not be unblocked:', error);
+      setInboxMetadataError('تعذر إلغاء الحظر. حاول مرة أخرى.');
+      return;
+    }
+    setBlockedPeople((previous) => previous.filter((person) => person.id !== blockedId));
+  };
 
   const loadConversationPage = useCallback(async (
     cursor?: { createdAt: string; id: string },
@@ -235,23 +348,10 @@ export default function ChatPage() {
     const unread = newestPage.filter(
       (message) => message.receiver_id === user.id && !message.read_at
     );
-    if (unread.length && document.visibilityState === 'visible' && readBooleanPreference('readReceipts')) {
-      const { error: readError } = await supabase
-        .from('messages')
-        .update({ read_at: new Date().toISOString() })
-        .eq('receiver_id', user.id)
-        .in('id', unread.map((message) => message.id));
-      if (readError) {
-        console.error('Received messages could not be marked as read:', readError);
-      } else {
-        const readAt = new Date().toISOString();
-        setMessages((previous) => previous.map((message) =>
-          unread.some((item) => item.id === message.id) ? { ...message, read_at: readAt } : message
-        ));
-        await refreshUnread();
-      }
+    if (unread.length && document.visibilityState === 'visible') {
+      await markMessagesRead(unread.map((message) => message.id));
     }
-  }, [user, activeUserId, refreshUnread]);
+  }, [user, activeUserId, markMessagesRead]);
 
   useEffect(() => {
     if (!user || !activeUserId) {
@@ -319,11 +419,8 @@ export default function ChatPage() {
 
           setMessages((prev) => mergeMessages(prev, [newMsg]));
 
-          if (newMsg.receiver_id === user.id && document.visibilityState === 'visible' && readBooleanPreference('readReceipts')) {
-            void supabase.from('messages').update({ read_at: new Date().toISOString() }).eq('id', newMsg.id).then(({ error }) => {
-              if (error) console.error('Received message could not be marked as read:', error);
-              else void refreshUnread();
-            });
+          if (newMsg.receiver_id === user.id && document.visibilityState === 'visible') {
+            void markMessagesRead([newMsg.id]);
           }
         }
       )
@@ -332,7 +429,7 @@ export default function ChatPage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user, activeUserId, refreshUnread]);
+  }, [user, activeUserId, markMessagesRead]);
 
   useEffect(() => {
     if (!user) return;
@@ -416,7 +513,7 @@ export default function ChatPage() {
   const startVoiceRecording = async () => {
     if (!user || !activeUserId || isRecording || sending) return;
     setVoiceError(null);
-    if (!window.isSecureContext && location.hostname !== 'localhost') {
+    if (!window.isSecureContext && window.location.hostname !== 'localhost') {
       setVoiceError('microphoneSecureContext');
       return;
     }
@@ -527,7 +624,15 @@ export default function ChatPage() {
                 <p className="font-mono text-[9px] font-semibold text-[var(--accent)]">{t('directMessages')}</p>
                 <h1 className="mt-1 text-xl font-bold tracking-tight">المحادثات</h1>
               </div>
-              <span className="grid h-9 w-9 place-items-center rounded-lg border border-white/10 bg-white/[0.035] text-[var(--accent)]"><MessageCircle className="h-[18px] w-[18px]" /></span>
+              <button
+                type="button"
+                onClick={() => navigate('/search', { state: { messengerReturnTo } })}
+                aria-label="إضافة مستخدم"
+                title="إضافة مستخدم"
+                className="grid h-9 w-9 place-items-center rounded-lg border border-white/10 bg-white/[0.035] text-[var(--accent)] transition hover:bg-[var(--accent)]/10"
+              >
+                <UserRoundPlus className="h-[18px] w-[18px]" />
+              </button>
             </div>
             <label className="relative block">
               <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/35" />
@@ -539,46 +644,109 @@ export default function ChatPage() {
                 className="h-11 w-full rounded-[var(--radius-control)] border border-[var(--border)] bg-black/20 ps-9 pe-3 text-sm text-white outline-none placeholder:text-white/35 transition focus:border-[var(--accent)]/45 focus:ring-2 focus:ring-[var(--accent)]/15"
               />
             </label>
+            <div className="mt-3 grid grid-cols-4 gap-1" role="group" aria-label="تصفية المحادثات">
+              {([
+                ['all', 'All'],
+                ['favorites', 'Favorites'],
+                ['unread', 'Unread'],
+                ['blocked', 'Blocked'],
+              ] as const).map(([filter, label]) => (
+                <button
+                  key={filter}
+                  type="button"
+                  aria-pressed={inboxFilter === filter}
+                  onClick={() => setInboxFilter(filter)}
+                  className={`min-h-8 rounded-lg px-1 text-[9px] font-semibold transition sm:text-[10px] ${
+                    inboxFilter === filter
+                      ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'text-white/45 hover:bg-white/[0.05] hover:text-white/80'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </header>
 
           <div className="flex items-center justify-between px-4 pb-2 pt-4">
-            <h2 className="text-[10px] font-bold text-white/40">آخر المحادثات</h2>
-            <span className="font-mono text-[9px] text-white/25">{filteredConversations.length.toString().padStart(2, '0')}</span>
+            <h2 className="text-[10px] font-bold text-white/40">{inboxFilter === 'blocked' ? 'الحسابات المحظورة' : 'آخر المحادثات'}</h2>
+            <span className="font-mono text-[9px] text-white/25">{(inboxFilter === 'blocked' ? filteredBlockedPeople.length : filteredConversations.length).toString().padStart(2, '0')}</span>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-            {loading ? (
+            {inboxMetadataError && <p role="alert" className="mx-2 mb-2 rounded-lg border border-[var(--error)]/20 bg-[var(--error)]/[0.05] px-3 py-2 text-[10px] leading-5 text-[var(--error)]">{inboxMetadataError}</p>}
+            {inboxFilter === 'blocked' ? (
+              filteredBlockedPeople.length === 0 ? (
+                <div className="px-4 py-10 text-center">
+                  <p className="text-xs leading-5 text-white/45">{conversationSearch ? 'لا توجد حسابات محظورة مطابقة.' : 'لا توجد حسابات محظورة.'}</p>
+                  <button type="button" onClick={() => navigate('/settings')} className="mt-3 border-b border-[var(--accent)]/60 pb-1 text-xs font-semibold text-[var(--accent)]">إدارة الخصوصية</button>
+                </div>
+              ) : filteredBlockedPeople.map((person) => (
+                <div key={person.id} className="mb-1 flex min-h-[64px] items-center gap-3 rounded-xl px-3 py-2">
+                  <AnimatedAvatar src={person.avatar_url} name={displayName(person)} size="sm" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-semibold text-white/80">{displayName(person)}</span>
+                    <span className="block truncate text-[10px] text-white/40">@{person.username}</span>
+                  </span>
+                  <button type="button" onClick={() => void unblockUser(person.id)} className="rounded-lg border border-white/10 px-2 py-1.5 text-[10px] text-white/65 transition hover:border-[var(--accent)]/35 hover:text-[var(--accent)]">إلغاء الحظر</button>
+                </div>
+              ))
+            ) : loading ? (
               <div className="flex items-center justify-center py-12"><Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" /></div>
             ) : conversationError ? (
               <p role="alert" className="px-4 py-10 text-center text-xs leading-6 text-[var(--error)]">{conversationError}</p>
             ) : filteredConversations.length === 0 ? (
               <div className="px-4 py-10 text-center">
                 <MessageCircle className="mx-auto mb-3 h-7 w-7 text-white/20" />
-                <p className="text-xs leading-5 text-white/45">{conversationSearch ? 'ما لقينا حتى محادثة بهاد الاسم.' : 'مازال ما عندك محادثات. قلب على شخص وبدا أول حديث.'}</p>
-                <button type="button" onClick={() => navigate('/search')} className="mt-4 border-b border-[var(--accent)]/60 pb-1 text-xs font-semibold text-[var(--accent)]">البحث عن أشخاص</button>
+                <p className="text-xs leading-5 text-white/45">
+                  {conversationSearch
+                    ? 'ما لقينا حتى محادثة بهاد الاسم.'
+                    : inboxFilter === 'favorites'
+                      ? 'ما عندك حتى محادثة مفضلة.'
+                      : inboxFilter === 'unread'
+                        ? 'ما عندك حتى رسالة غير مقروءة.'
+                        : 'مازال ما عندك محادثات. قلب على شخص وبدا أول حديث.'}
+                </p>
+                {inboxFilter === 'all' && <button type="button" onClick={() => navigate('/search', { state: { messengerReturnTo } })} className="mt-4 border-b border-[var(--accent)]/60 pb-1 text-xs font-semibold text-[var(--accent)]">البحث عن أشخاص</button>}
               </div>
             ) : (
               filteredConversations.map((conv) => {
                 const isActive = activeUserId === conv.otherUser.id;
+                const isFavorite = favoriteIds.has(conv.otherUser.id);
                 return (
-                  <button
+                  <div
                     key={conv.otherUser.id}
-                    type="button"
-                    onClick={() => navigate(`/chat/${conv.otherUser.id}`)}
-                    className={`mb-1 flex min-h-[68px] w-full items-center gap-3 rounded-xl border-r-2 px-3 py-3 text-right transition ${isActive ? 'border-[var(--accent)] bg-[var(--accent)]/[0.07]' : 'border-transparent hover:bg-white/[0.035]'}`}
+                    className={`mb-1 flex min-h-[68px] items-center rounded-xl border-r-2 transition ${
+                      isActive ? 'border-[var(--accent)] bg-[var(--accent)]/[0.07]' : 'border-transparent hover:bg-white/[0.035]'
+                    }`}
                   >
-                    <span className="relative shrink-0"><AnimatedAvatar src={conv.otherUser.avatar_url} name={displayName(conv.otherUser)} size="md" /><span className="absolute bottom-0 start-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface)] bg-[var(--success)]" /></span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center justify-between gap-2">
-                        <span className={`truncate text-xs font-semibold ${isActive ? 'text-white' : 'text-white/80'}`}>{displayName(conv.otherUser)}</span>
-                        {conv.lastMessage && <time className="shrink-0 text-[9px] text-white/35">{formatTime(conv.lastMessage.created_at)}</time>}
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/chat/${conv.otherUser.id}`, { state: { messengerReturnTo } })}
+                      className="flex min-w-0 flex-1 items-center gap-3 px-3 py-3 text-right"
+                    >
+                      <span className="relative shrink-0"><AnimatedAvatar src={conv.otherUser.avatar_url} name={displayName(conv.otherUser)} size="md" /><span className="absolute bottom-0 start-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface)] bg-[var(--success)]" /></span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center justify-between gap-2">
+                          <span className={`truncate text-xs font-semibold ${isActive ? 'text-white' : 'text-white/80'}`}>{displayName(conv.otherUser)}</span>
+                          {conv.lastMessage && <time className="shrink-0 text-[9px] text-white/35">{formatTime(conv.lastMessage.created_at)}</time>}
+                        </span>
+                        <span className="mt-1 block truncate text-[10px] text-white/40">
+                          {conv.lastMessage?.sender_id === user?.id ? 'أنت: ' : ''}
+                          {conv.lastMessage?.message_type === 'audio' ? 'رسالة صوتية' : conv.lastMessage?.content || 'ابدأ محادثة'}
+                        </span>
                       </span>
-                      <span className="mt-1 block truncate text-[10px] text-white/40">
-                        {conv.lastMessage?.sender_id === user?.id ? 'أنت: ' : ''}
-                        {conv.lastMessage?.message_type === 'audio' ? 'رسالة صوتية' : conv.lastMessage?.content || 'ابدأ محادثة'}
-                      </span>
-                    </span>
-                    {conv.unreadCount > 0 && <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-[var(--accent)] px-1 text-[9px] font-bold text-[var(--accent-foreground)]">{conv.unreadCount}</span>}
-                  </button>
+                      {conv.unreadCount > 0 && <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-[var(--accent)] px-1 text-[9px] font-bold text-[var(--accent-foreground)]">{conv.unreadCount}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void toggleFavorite(conv.otherUser.id)}
+                      aria-label={isFavorite ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'}
+                      aria-pressed={isFavorite}
+                      className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-amber-300/70 transition hover:bg-white/[0.06] hover:text-amber-300"
+                    >
+                      <Star className={`h-4 w-4 ${isFavorite ? 'fill-current' : ''}`} />
+                    </button>
+                  </div>
                 );
               })
             )}
@@ -616,9 +784,8 @@ export default function ChatPage() {
                   <span className="mt-0.5 block truncate text-[10px] text-[var(--accent)]/75"><Handle username={activeUser.username} /> <span className="text-white/30">· مباشر</span></span>
                 </button>
                 <div className="flex shrink-0 items-center gap-1">
-                  <button type="button" disabled aria-label="مكالمة صوتية قريباً" title="مكالمة صوتية قريباً" className="grid h-9 w-9 place-items-center rounded-[var(--radius-control)] text-white/25 disabled:cursor-not-allowed"><PhoneCall className="h-[17px] w-[17px]" /></button>
-                  <button type="button" onClick={() => void directCall.startCall()} disabled={!directCall.channelReady || directCall.status !== 'idle'} aria-label="بدء مكالمة فيديو" title="مكالمة فيديو" className="grid h-9 w-9 place-items-center rounded-[var(--radius-control)] text-[var(--accent)] transition hover:bg-[var(--accent)]/10 disabled:opacity-40"><Video className="h-[18px] w-[18px]" /></button>
-                  <button type="button" disabled aria-label="مكالمة SIM قريباً" title="مكالمة SIM قريباً" className="grid h-9 w-9 place-items-center rounded-[var(--radius-control)] text-white/25 disabled:cursor-not-allowed"><Smartphone className="h-[17px] w-[17px]" /></button>
+                  <button type="button" onClick={() => void directCall.startCall('audio')} disabled={!directCall.channelReady || directCall.status !== 'idle'} aria-label="بدء مكالمة صوتية" title="مكالمة صوتية" className="grid h-9 w-9 place-items-center rounded-[var(--radius-control)] text-[var(--accent)] transition hover:bg-[var(--accent)]/10 disabled:opacity-40"><PhoneCall className="h-[17px] w-[17px]" /></button>
+                  <button type="button" onClick={() => void directCall.startCall('video')} disabled={!directCall.channelReady || directCall.status !== 'idle'} aria-label="بدء مكالمة فيديو" title="مكالمة فيديو" className="grid h-9 w-9 place-items-center rounded-[var(--radius-control)] text-[var(--accent)] transition hover:bg-[var(--accent)]/10 disabled:opacity-40"><Video className="h-[18px] w-[18px]" /></button>
                 </div>
               </header>
 
@@ -726,9 +893,11 @@ export default function ChatPage() {
         <DirectCallOverlay
           name={displayName(activeUser)}
           status={directCall.status}
+          callType={directCall.callType}
           localStream={directCall.localStream}
           remoteStream={directCall.remoteStream}
           error={directCall.error}
+          turnWarning={directCall.turnWarning}
           microphoneEnabled={directCall.microphoneEnabled}
           cameraEnabled={directCall.cameraEnabled}
           onAccept={() => void directCall.acceptCall()}
@@ -745,9 +914,11 @@ export default function ChatPage() {
 function DirectCallOverlay({
   name,
   status,
+  callType,
   localStream,
   remoteStream,
   error,
+  turnWarning,
   microphoneEnabled,
   cameraEnabled,
   onAccept,
@@ -758,9 +929,11 @@ function DirectCallOverlay({
 }: {
   name: string;
   status: 'incoming' | 'calling' | 'connecting' | 'connected';
+  callType: 'audio' | 'video';
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
   error: string;
+  turnWarning: string;
   microphoneEnabled: boolean;
   cameraEnabled: boolean;
   onAccept: () => void;
@@ -771,7 +944,7 @@ function DirectCallOverlay({
 }) {
   useModalScrollLock(true);
   const t = (key: TranslationKey) => translate(getStoredLanguage(), key);
-  const statusLabel = status === 'incoming' ? 'مكالمة فيديو واردة' : status === 'calling' ? 'كنعيطو...' : status === 'connected' ? 'المكالمة مباشرة' : 'كنربطو الاتصال...';
+  const statusLabel = status === 'incoming' ? `مكالمة ${callType === 'audio' ? 'صوتية' : 'فيديو'} واردة` : status === 'calling' ? 'كنعيطو...' : status === 'connected' ? 'المكالمة مباشرة' : 'كنربطو الاتصال...';
 
   return createPortal(
     <div className="fixed inset-0 z-[200] flex items-center justify-center overflow-y-auto overscroll-contain bg-black/90 p-3 pb-[calc(.75rem+env(safe-area-inset-bottom))] backdrop-blur-md sm:p-6" dir={getStoredDirection()}>
@@ -782,11 +955,14 @@ function DirectCallOverlay({
           <button type="button" onClick={onEnd} aria-label="إغلاق المكالمة" className="grid h-8 w-8 shrink-0 place-items-center text-white/40 transition hover:bg-white/[0.06] hover:text-white"><X className="h-4 w-4" /></button>
         </header>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 overflow-y-auto p-2 sm:p-3 lg:grid-cols-2">
-          <VideoTile stream={remoteStream} name={name} label="الطرف الآخر" />
-          <VideoTile stream={localStream} name="أنت" label="كاميرتك" muted={!cameraEnabled} mirror />
-        </div>
+        {callType === 'video' ? (
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 overflow-y-auto p-2 sm:p-3 lg:grid-cols-2">
+            <VideoTile stream={remoteStream} name={name} label="الطرف الآخر" />
+            <VideoTile stream={localStream} name="أنت" label="كاميرتك" muted={!cameraEnabled} mirror />
+          </div>
+        ) : <AudioCallPanel stream={remoteStream} name={name} />}
 
+        {turnWarning && <p role="status" className="px-4 pb-2 text-center text-[10px] text-amber-300">{turnWarning}</p>}
         {error && <p role="alert" className="px-4 pb-2 text-center text-xs text-[var(--error)]">{error}</p>}
         <footer className="flex min-h-[68px] items-center justify-center gap-3 border-t border-white/[0.08] px-4 py-3">
           {status === 'incoming' ? (
@@ -797,7 +973,7 @@ function DirectCallOverlay({
           ) : (
             <>
               <button type="button" onClick={onToggleMicrophone} aria-label={microphoneEnabled ? 'كتم الميكروفون' : 'تشغيل الميكروفون'} className={`grid h-10 w-10 place-items-center border transition ${microphoneEnabled ? 'border-white/10 bg-white/[0.05] text-white' : 'border-white/10 bg-white/[0.08] text-white/65'}`}>{microphoneEnabled ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}</button>
-              <button type="button" onClick={onToggleCamera} aria-label={cameraEnabled ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'} className={`grid h-10 w-10 place-items-center border transition ${cameraEnabled ? 'border-white/10 bg-white/[0.05] text-white' : 'border-white/10 bg-white/[0.08] text-white/65'}`}>{cameraEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}</button>
+              {callType === 'video' && <button type="button" onClick={onToggleCamera} aria-label={cameraEnabled ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'} className={`grid h-10 w-10 place-items-center border transition ${cameraEnabled ? 'border-white/10 bg-white/[0.05] text-white' : 'border-white/10 bg-white/[0.08] text-white/65'}`}>{cameraEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}</button>}
               <button type="button" onClick={onEnd} aria-label="إنهاء المكالمة" className="grid h-10 w-12 place-items-center bg-[var(--error)] text-white transition hover:brightness-110"><PhoneOff className="h-4 w-4" /></button>
             </>
           )}
@@ -805,6 +981,29 @@ function DirectCallOverlay({
       </section>
     </div>,
     document.body
+  );
+}
+
+function AudioCallPanel({ stream, name }: { stream: MediaStream | null; name: string }) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.srcObject = stream;
+    if (stream) void audio.play().catch((error: unknown) => console.error('Remote call audio could not start:', error));
+    return () => { audio.srcObject = null; };
+  }, [stream]);
+
+  return (
+    <div className="relative grid min-h-[300px] flex-1 place-items-center bg-[var(--surface-2)] p-6">
+      <audio ref={audioRef} autoPlay playsInline />
+      <div className="text-center">
+        <span className="mx-auto grid h-24 w-24 place-items-center rounded-full border border-[var(--accent)]/25 bg-[var(--accent)]/10 text-3xl font-bold text-[var(--accent)]">{name.slice(0, 1).toUpperCase()}</span>
+        <p className="mt-4 text-base font-semibold text-white/85">{name}</p>
+        <p className="mt-2 text-xs text-white/45">مكالمة صوتية مباشرة</p>
+      </div>
+    </div>
   );
 }
 

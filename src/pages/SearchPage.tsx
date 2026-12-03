@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
 import { Search as SearchIcon, MessageSquare, Loader2 } from 'lucide-react';
 import { formatDisplayId } from '@/utils/format';
@@ -37,6 +37,16 @@ export default function SearchPage() {
   const [loading, setLoading] = useState(false);
   const [searchError, setSearchError] = useState('');
   const navigate = useNavigate();
+  const location = useLocation();
+  const routeState = location.state as { messengerReturnTo?: unknown } | null;
+  const isMessengerSearch = typeof routeState?.messengerReturnTo === 'string';
+  const messengerReturnTo = typeof routeState?.messengerReturnTo === 'string'
+    && routeState.messengerReturnTo.startsWith('/')
+    && !routeState.messengerReturnTo.startsWith('//')
+    && !routeState.messengerReturnTo.startsWith('/chat')
+    && !routeState.messengerReturnTo.startsWith('/messenger')
+    ? routeState.messengerReturnTo
+    : '/feed';
   const t = (key: 'searchPageTitle' | 'searchPlaceholder' | 'searchClear' | 'searchError' | 'searchNoResults' | 'directMessages') =>
     translate(getStoredLanguage(), key);
 
@@ -113,6 +123,12 @@ export default function SearchPage() {
     <div className="max-w-xl mx-auto px-4 py-6 pb-28 text-white space-y-5">
       <h1 className="text-xl font-bold">{t('searchPageTitle')}</h1>
 
+      {isMessengerSearch && (
+        <p className="rounded-xl border border-[var(--accent)]/15 bg-[var(--accent)]/[0.04] px-3 py-2.5 text-xs leading-5 text-[var(--text-muted)]">
+          البحث داخل Messenger متاح باسم المستخدم أو DS ID. البحث برقم الهاتف غير مفعّل حتى يتوفر تحقق وموافقة وحماية تمنع كشف الحسابات.
+        </p>
+      )}
+
       {/* مربع البحث */}
       <div className="relative flex items-center">
         <SearchIcon className="absolute start-3 w-4 h-4 text-[var(--text-muted)]" />
@@ -167,7 +183,7 @@ export default function SearchPage() {
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    navigate(`/chat/${item.id}`);
+                    navigate(`/chat/${item.id}`, { state: { messengerReturnTo } });
                   }}
                   aria-label={t('directMessages')}
                   className="bg-[var(--surface-2)] hover:brightness-110 p-2 rounded-lg text-[var(--text-muted)] border border-[var(--border)]"

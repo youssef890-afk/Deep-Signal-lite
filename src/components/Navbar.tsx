@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { ArrowLeftRight, BadgeCheck, Bell, CircleUserRound, Gamepad2, Heart, Loader2, MessageCircle, MessagesSquare, Radio, Search, Settings2, Sparkles, UserRound, UserRoundPlus, Video, WandSparkles } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -34,6 +34,7 @@ export default function Navbar({ direction, onToggleDirection }: { direction: 'r
   const { user, profile } = useAuth();
   const { unreadCount } = useMessages();
   const navigate = useNavigate();
+  const location = useLocation();
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
@@ -279,7 +280,7 @@ export default function Navbar({ direction, onToggleDirection }: { direction: 'r
             <Search className="h-[21px] w-[21px]" />
             <span className="hidden min-w-0 flex-1 truncate text-right text-xs font-medium text-white/45 md:block">{t('searchPlaceholder')}</span>
           </Link>
-          <Link to="/chat" aria-label={unreadCount > 0 ? `الرسائل، ${unreadCount} غير مقروءة` : 'الرسائل'} title="الرسائل" className="relative grid h-10 w-10 place-items-center rounded-full text-white/75 transition hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">
+          <Link to="/chat" state={{ messengerReturnTo: `${location.pathname}${location.search}` }} aria-label={unreadCount > 0 ? `الرسائل، ${unreadCount} غير مقروءة` : 'الرسائل'} title="الرسائل" className="relative grid h-10 w-10 place-items-center rounded-full text-white/75 transition hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">
             <MessagesSquare className="h-[21px] w-[21px]" />
             {unreadCount > 0 && <span className="absolute -right-1 -top-1 grid min-h-[17px] min-w-[17px] place-items-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white">{unreadCount > 99 ? '99+' : unreadCount}</span>}
           </Link>

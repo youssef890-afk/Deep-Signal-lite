@@ -21,7 +21,7 @@ BEGIN
     OR (existing_bucket.file_size_limit IS NOT NULL AND existing_bucket.file_size_limit > 20971520)
     OR (
       existing_bucket.allowed_mime_types IS NOT NULL
-      AND NOT existing_bucket.allowed_mime_types @> ARRAY['image/jpeg', 'image/png', 'image/webp', 'audio/mpeg']::text[]
+      AND NOT existing_bucket.allowed_mime_types @> ARRAY['image/jpeg', 'image/png', 'image/webp', 'audio/mpeg', 'audio/wav']::text[]
     )
   ) THEN
     RAISE EXCEPTION 'Preflight failed: existing jokal-media bucket has incompatible access or upload limits';
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS public.jokal_message_media (
   media_type text NOT NULL CHECK (media_type IN ('image', 'audio')),
   mime_type text NOT NULL CHECK (
     (media_type = 'image' AND mime_type IN ('image/jpeg', 'image/png', 'image/webp'))
-    OR (media_type = 'audio' AND mime_type = 'audio/mpeg')
+    OR (media_type = 'audio' AND mime_type IN ('audio/mpeg', 'audio/wav'))
   ),
   storage_path text NOT NULL UNIQUE,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -102,7 +102,7 @@ VALUES (
   'jokal-media',
   false,
   20971520,
-  ARRAY['image/jpeg', 'image/png', 'image/webp', 'audio/mpeg']::text[]
+  ARRAY['image/jpeg', 'image/png', 'image/webp', 'audio/mpeg', 'audio/wav']::text[]
 )
 ON CONFLICT (id) DO NOTHING;
 
@@ -128,7 +128,7 @@ CREATE POLICY jokal_media_insert_own
   WITH CHECK (
     bucket_id = 'jokal-media'
     AND split_part(name, '/', 1) = (SELECT auth.uid())::text
-    AND (metadata->>'mimetype') IN ('image/jpeg', 'image/png', 'image/webp', 'audio/mpeg')
+    AND (metadata->>'mimetype') IN ('image/jpeg', 'image/png', 'image/webp', 'audio/mpeg', 'audio/wav')
   );
 
 DROP POLICY IF EXISTS jokal_media_delete_own ON storage.objects;

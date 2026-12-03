@@ -9,6 +9,7 @@ import Navbar from '@/components/Navbar';
 import Sidebar from '@/components/Sidebar';
 import PageBackground from '@/components/PageBackground';
 import QuickNavigationMenu from '@/components/QuickNavigationMenu';
+import MessengerNavigation from '@/components/MessengerNavigation';
 import { useSupabaseConnection } from '@/hooks/useSupabaseConnection';
 import { OnlinePresenceProvider } from '@/hooks/useOnlinePresence';
 import AuthEntryPage from '@/pages/AuthEntryPage';
@@ -45,6 +46,10 @@ const JokalPage = lazy(() => import('@/pages/JokalPage'));
 const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
 const AvatarOnboardingPage = lazy(() => import('@/pages/AvatarOnboardingPage'));
 const AvatarStudioPage = lazy(() => import('@/pages/AvatarStudioPage'));
+const MessengerCallsPage = lazy(() => import('@/pages/MessengerCallsPage'));
+const MessengerGroupsPage = lazy(() => import('@/pages/MessengerGroupsPage'));
+const MessengerStatusPage = lazy(() => import('@/pages/MessengerStatusPage'));
+const MessengerAssistantPage = lazy(() => import('@/pages/MessengerAssistantPage'));
 
 function RouteFallback() {
   return (
@@ -60,6 +65,10 @@ function RouteFallback() {
 function ProtectedLayout({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const location = useLocation();
+  const inMessenger = location.pathname === '/chat'
+    || location.pathname.startsWith('/chat/')
+    || location.pathname === '/messenger'
+    || location.pathname.startsWith('/messenger/');
   const { status: connectionStatus, retry: retryConnection } = useSupabaseConnection();
   const [direction, setDirection] = useState<'rtl' | 'ltr'>(() =>
     localStorage.getItem('ds-language')
@@ -84,13 +93,13 @@ function ProtectedLayout({ children }: { children: ReactNode }) {
     <OnlinePresenceProvider userId={user?.id ?? null} loadRecentProfiles={location.pathname === '/feed'}>
       <div className="relative min-h-[100dvh] bg-[var(--bg-base)] text-white" dir={direction} lang={direction === 'rtl' ? 'ar' : 'en'}>
         <PageBackground />
-        <div dir="ltr" className="mx-auto min-h-[100dvh] max-w-[1600px] lg:grid lg:grid-cols-[72px_minmax(0,1fr)]">
-          <div className="hidden lg:block" dir="rtl">
-            <Sidebar />
-          </div>
+        <div dir="ltr" className={`mx-auto min-h-[100dvh] ${inMessenger ? 'max-w-[1600px]' : 'max-w-[1600px] lg:grid lg:grid-cols-[72px_minmax(0,1fr)]'}`}>
+          {!inMessenger && <div className="hidden lg:block" dir="rtl"><Sidebar /></div>}
           <div dir={direction} className="relative z-10 min-h-[100dvh] min-w-0">
-            <Navbar direction={direction} onToggleDirection={() => setDirection((current) => current === 'rtl' ? 'ltr' : 'rtl')} />
-            {connectionStatus !== 'connected' && (
+            {inMessenger
+              ? <MessengerNavigation />
+              : <Navbar direction={direction} onToggleDirection={() => setDirection((current) => current === 'rtl' ? 'ltr' : 'rtl')} />}
+            {!inMessenger && connectionStatus !== 'connected' && (
               <div className="mx-auto max-w-[1500px] px-3 pt-3 sm:px-6">
                 <div
                   role={connectionStatus === 'checking' ? 'status' : 'alert'}
@@ -121,17 +130,17 @@ function ProtectedLayout({ children }: { children: ReactNode }) {
                 </div>
               </div>
             )}
-            <main className="min-h-[calc(100dvh_-_var(--desktop-header-height))] pb-[calc(var(--mobile-nav-height)_+_env(safe-area-inset-bottom))] lg:pb-8">
+            <main className={inMessenger
+              ? 'min-h-[calc(100dvh_-_4rem)] pb-[env(safe-area-inset-bottom)]'
+              : 'min-h-[calc(100dvh_-_var(--desktop-header-height))] pb-[calc(var(--mobile-nav-height)_+_env(safe-area-inset-bottom))] lg:pb-8'}>
               <div key={location.pathname}>
                 <Suspense fallback={<RouteFallback />}>{children}</Suspense>
               </div>
             </main>
           </div>
         </div>
-        <div className="lg:hidden">
-          <MobileNav />
-        </div>
-        <QuickNavigationMenu />
+        {!inMessenger && <div className="lg:hidden"><MobileNav /></div>}
+        {!inMessenger && <QuickNavigationMenu />}
       </div>
     </OnlinePresenceProvider>
   );
@@ -248,6 +257,12 @@ function AuthGate() {
         {appFeatures.jokalAI && <Route path="/jokal" element={<ProtectedLayout><JokalPage /></ProtectedLayout>} />}
         <Route path="/chat" element={<ProtectedLayout><ChatPage /></ProtectedLayout>} />
         <Route path="/chat/:userId" element={<ProtectedLayout><ChatPage /></ProtectedLayout>} />
+        <Route path="/messenger" element={<Navigate to="/chat" replace />} />
+        <Route path="/messenger/calls" element={<ProtectedLayout><MessengerCallsPage /></ProtectedLayout>} />
+        <Route path="/messenger/groups" element={<ProtectedLayout><MessengerGroupsPage /></ProtectedLayout>} />
+        <Route path="/messenger/groups/:groupId" element={<ProtectedLayout><MessengerGroupsPage /></ProtectedLayout>} />
+        <Route path="/messenger/status" element={<ProtectedLayout><MessengerStatusPage /></ProtectedLayout>} />
+        <Route path="/messenger/assistant" element={<ProtectedLayout><MessengerAssistantPage /></ProtectedLayout>} />
         <Route path="/profile" element={<ProtectedLayout><ProfilePage /></ProtectedLayout>} />
         <Route path="/profile/:userId" element={<ProtectedLayout><ProfilePage /></ProtectedLayout>} />
         <Route path="/settings" element={<ProtectedLayout><SettingsPage /></ProtectedLayout>} />

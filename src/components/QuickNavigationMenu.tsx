@@ -43,6 +43,7 @@ export default function QuickNavigationMenu() {
             <Link
               key={to}
               to={to}
+              state={to === '/chat' ? { messengerReturnTo: `${location.pathname}${location.search}` } : undefined}
               aria-label={label}
               aria-current={location.pathname === to ? 'page' : undefined}
               tabIndex={open ? 0 : -1}

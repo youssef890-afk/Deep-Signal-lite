@@ -6,6 +6,7 @@ import { useAuth } from '@/context/AuthContext';
 import { directionForLanguage, getStoredLanguage, LANGUAGE_CHANGE_EVENT, translate, type Language, type TranslationKey } from '@/lib/i18n';
 import { appFeatures } from '@/lib/appFeatures';
 import { generateJokalSpeech, sendJokalMessage, type JokalImagePayload } from '@/lib/jokal/client';
+import { classifyJokalPersistenceError } from '@/lib/jokal/persistenceErrors';
 import { JOKAL_LIMITS, type JokalProposal, type JokalStage } from '@/lib/jokal/types';
 import { supabase } from '@/lib/supabase';
 import { compressImage } from '@/utils/compressImage';
@@ -75,7 +76,8 @@ function imageExtension(mimeType: string) {
 }
 
 function mediaExtension(media: ChatMedia) {
-  return media.type === 'audio' ? 'mp3' : imageExtension(media.mimeType);
+  if (media.type === 'audio') return media.mimeType === 'audio/wav' ? 'wav' : 'mp3';
+  return imageExtension(media.mimeType);
 }
 
 function mediaBlob(media: ChatMedia) {
@@ -83,10 +85,6 @@ function mediaBlob(media: ChatMedia) {
   if (!media.data) throw new Error('Jokal media has no uploadable data.');
   const bytes = Uint8Array.from(atob(media.data), (character) => character.charCodeAt(0));
   return new Blob([bytes], { type: media.mimeType });
-}
-
-function isMissingJokalMediaSchema(error: { code?: string }) {
-  return error.code === 'PGRST205' || error.code === '42P01';
 }
 
 const STAGES: { stage: JokalStage; translation: TranslationKey }[] = [
@@ -327,7 +325,7 @@ export default function JokalPage() {
           .from('jokal_message_media')
           .select('message_id, media_type, mime_type, storage_path')
           .in('message_id', messageIds);
-        if (mediaError && !isMissingJokalMediaSchema(mediaError)) throw mediaError;
+        if (mediaError && classifyJokalPersistenceError(mediaError) !== 'media-schema') throw mediaError;
         if (mediaError) setMediaStorageWarning(true);
 
         const storedMedia = mediaRows ?? [];
@@ -540,11 +538,13 @@ export default function JokalPage() {
         ]);
       } catch (saveError) {
         console.error('Jokal response was received but its transcript could not be saved:', saveError);
-        if (saveError && typeof saveError === 'object' && 'code' in saveError
-          && isMissingJokalMediaSchema({ code: String(saveError.code) })) {
+        const persistenceError = classifyJokalPersistenceError(saveError);
+        if (persistenceError === 'media-schema') {
           setMediaStorageWarning(true);
         }
-        setError(t('conversationSaveFailed'));
+        setError(t(persistenceError === 'conversation-schema'
+          ? 'conversationDatabaseUnavailable'
+          : 'conversationSaveFailed'));
       }
       setDraft('');
       setImageFile(null);
@@ -570,7 +570,7 @@ export default function JokalPage() {
       media = {
         localId: crypto.randomUUID(),
         type: 'audio',
-        mimeType: 'audio/mpeg',
+        mimeType: 'audio/wav',
         blob,
         url: localUrl,
       };
@@ -589,8 +589,7 @@ export default function JokalPage() {
         : item));
     } catch (speechError) {
       console.error('Jokal speech generation or storage failed:', speechError instanceof Error ? speechError.message : 'Unknown speech error');
-      if (speechError && typeof speechError === 'object' && 'code' in speechError
-        && isMissingJokalMediaSchema({ code: String(speechError.code) })) {
+      if (classifyJokalPersistenceError(speechError) === 'media-schema') {
         setMediaStorageWarning(true);
       }
       setError(speechError instanceof Error && speechError.message === 'API_ORIGIN_NOT_CONFIGURED'

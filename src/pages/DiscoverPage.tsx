@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import AnimatedAvatar from '@/components/AnimatedAvatar';
@@ -16,6 +16,7 @@ interface SuggestedUser extends Profile {
 export default function DiscoverPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [users, setUsers] = useState<SuggestedUser[]>([]);
   const [posts, setPosts] = useState<PostCardPost[]>([]);
   const [loading, setLoading] = useState(true);
@@ -283,7 +284,7 @@ export default function DiscoverPage() {
                 </button>
 
                 <button
-                  onClick={() => navigate(`/chat/${u.id}`)}
+                  onClick={() => navigate(`/chat/${u.id}`, { state: { messengerReturnTo: `${location.pathname}${location.search}` } })}
                   className="w-9 h-9 rounded-full bg-white/5 flex items-center justify-center text-white/60 hover:text-white hover:bg-white/10 transition-all"
                 >
                   <MessageCircle className="w-4 h-4" />

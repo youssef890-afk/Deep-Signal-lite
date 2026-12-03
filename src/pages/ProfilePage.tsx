@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import SafetyActions from '@/components/SafetyActions';
 import Handle from '@/components/Handle';
@@ -99,6 +99,7 @@ export default function ProfilePage() {
   const { session } = useAuth();
   const user = session?.user ?? null;
   const navigate = useNavigate();
+  const location = useLocation();
 
   const routeIdentifier = userId?.trim().replace(/^@/, '') || user?.id;
 
@@ -1078,7 +1079,8 @@ export default function ProfilePage() {
               <button
                 onClick={() =>
                   navigate(
-                    `/chat/${targetUserId}`
+                    `/chat/${targetUserId}`,
+                    { state: { messengerReturnTo: `${location.pathname}${location.search}` } }
                   )
                 }
                 className="

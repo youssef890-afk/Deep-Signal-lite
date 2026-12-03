@@ -20,29 +20,28 @@ export function MessagesProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const [unreadCount, setUnreadCount] = useState(0);
   const [incomingMessage, setIncomingMessage] = useState<{ id: string; senderId: string } | null>(null);
+  const [incomingCall, setIncomingCall] = useState<{ id: string; callerId: string; callType: 'audio' | 'video' } | null>(null);
 
   const refreshUnread = useCallback(async () => {
     if (!user) {
       setUnreadCount(0);
       setIncomingMessage(null);
+      setIncomingCall(null);
       return;
     }
-    const { count, error } = await supabase
-      .from('messages')
-      .select('*', { count: 'exact', head: true })
-      .eq('receiver_id', user.id)
-      .is('read_at', null);
+    const { data: count, error } = await supabase.rpc('count_my_unread_messages');
     if (error) {
       console.error('Unread message count could not be refreshed:', error);
       return;
     }
-    setUnreadCount(count ?? 0);
+    setUnreadCount(Number(count) || 0);
   }, [user]);
 
   useEffect(() => {
     if (!user) {
       setUnreadCount(0);
       setIncomingMessage(null);
+      setIncomingCall(null);
       return;
     }
 
@@ -82,7 +81,7 @@ export function MessagesProvider({ children }: { children: ReactNode }) {
                 });
                 notification.onclick = () => {
                   window.focus();
-                  navigate(`/chat/${message.sender_id}`);
+                  navigate(`/chat/${message.sender_id}`, { state: { messengerReturnTo: '/feed' } });
                   notification.close();
                 };
               } catch (error) {
@@ -90,6 +89,35 @@ export function MessagesProvider({ children }: { children: ReactNode }) {
               }
             }
           }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'messenger_calls',
+          filter: `recipient_id=eq.${user.id}`,
+        },
+        (payload) => {
+          const call = payload.new as {
+            id?: string;
+            caller_id?: string;
+            call_type?: 'audio' | 'video';
+            status?: string;
+            offer_description?: unknown;
+          };
+          if (!call.id || !call.caller_id) return;
+          if (call.status !== 'ringing') {
+            setIncomingCall((previous) => previous?.id === call.id ? null : previous);
+            return;
+          }
+          if (!call.offer_description || window.location.pathname === `/chat/${call.caller_id}`) return;
+          setIncomingCall({
+            id: call.id,
+            callerId: call.caller_id,
+            callType: call.call_type === 'audio' ? 'audio' : 'video',
+          });
         }
       )
       .subscribe();
@@ -111,6 +139,12 @@ export function MessagesProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [incomingMessage]);
 
+  useEffect(() => {
+    if (!incomingCall) return;
+    const timer = window.setTimeout(() => setIncomingCall(null), 45_000);
+    return () => window.clearTimeout(timer);
+  }, [incomingCall]);
+
   return (
     <MessagesContext.Provider value={{ unreadCount, refreshUnread }}>
       {children}
@@ -118,7 +152,7 @@ export function MessagesProvider({ children }: { children: ReactNode }) {
         <button
           type="button"
           onClick={() => {
-            navigate(`/chat/${incomingMessage.senderId}`);
+            navigate(`/chat/${incomingMessage.senderId}`, { state: { messengerReturnTo: '/feed' } });
             setIncomingMessage(null);
           }}
           className="fixed inset-x-3 bottom-[calc(82px+env(safe-area-inset-bottom))] z-[70] mx-auto flex max-w-sm items-center gap-3 rounded-xl border border-[var(--accent)]/25 bg-[var(--surface)] p-3 text-start text-sm text-[var(--text)] shadow-2xl lg:inset-x-auto lg:end-5 lg:bottom-5"
@@ -126,6 +160,21 @@ export function MessagesProvider({ children }: { children: ReactNode }) {
         >
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">●</span>
           <span className="min-w-0 flex-1">{translate(getStoredLanguage(), 'newMessageNotification')}</span>
+        </button>
+      )}
+      {incomingCall && (
+        <button
+          type="button"
+          onClick={() => {
+            navigate(`/chat/${incomingCall.callerId}`, { state: { messengerReturnTo: '/feed' } });
+            setIncomingCall(null);
+          }}
+          className="fixed inset-x-3 bottom-[calc(82px+env(safe-area-inset-bottom))] z-[71] mx-auto flex max-w-sm items-center gap-3 rounded-xl border border-emerald-400/30 bg-[var(--surface)] p-3 text-start text-sm text-[var(--text)] shadow-2xl lg:inset-x-auto lg:bottom-20 lg:end-5"
+          aria-live="assertive"
+        >
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-emerald-400/10 text-emerald-300">☎</span>
+          <span className="min-w-0 flex-1">{incomingCall.callType === 'audio' ? 'مكالمة صوتية واردة' : 'مكالمة فيديو واردة'}</span>
+          <span className="shrink-0 text-[10px] font-semibold text-emerald-300">فتح</span>
         </button>
       )}
     </MessagesContext.Provider>

@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "test": "node --experimental-strip-types --test tests/apiChat.test.js tests/openSourceApplication.test.ts tests/ticTacToe.test.ts tests/voiceCardClash.test.ts tests/featureFlags.test.ts tests/profileAndMessageReliability.test.ts",
+    "test": "node --experimental-strip-types --test tests/apiChat.test.js tests/openSourceApplication.test.ts tests/ticTacToe.test.ts tests/voiceCardClash.test.ts tests/featureFlags.test.ts tests/profileAndMessageReliability.test.ts tests/jokalPersistenceErrors.test.ts",
     "voices:samples": "node --env-file=.env scripts/voice-samples.mjs"
   },
   "dependencies": {

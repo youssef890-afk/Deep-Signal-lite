@@ -45,4 +45,13 @@ voice-samples/
 .gitfiles.log
 .vercel
 .env*
+
+# Local Android packages and signing credentials
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.pfx
+android/application.backup
 supabase/.temp/

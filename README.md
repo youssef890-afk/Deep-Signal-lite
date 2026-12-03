@@ -28,6 +28,19 @@ cp .env.example .env     # then fill in VITE_SUPABASE_URL and VITE_SUPABASE_ANON
 npm run dev
 ```
 
+`npm run dev` also serves the `/api/chat`, `/api/ai/chat`, `/api/ai/speech`,
+and `/api/turn-credentials`
+handlers locally. Put provider secrets such as `GEMINI_API_KEY` in `.env.local`
+without a `VITE_` prefix. Leave `VITE_PUBLIC_API_ORIGIN` and
+`DEEP_SIGNAL_VERCEL_DOMAIN` unset to keep API requests local; either setting
+enables the configured remote API proxy.
+
+Messenger calls can request short-lived TURN credentials from the server. Set
+`TURN_URIS` and the coturn REST `TURN_SHARED_SECRET` only in server environment
+settings. The endpoint verifies the user's Supabase session and returns a
+per-user, expiring credential. Without a configured relay, calls fall back to
+STUN and the call interface warns that some networks may not connect.
+
 Quality gates:
 
 ```bash
@@ -163,6 +176,9 @@ Game scores live in `game_scores` and the weekly board includes followed
 accounts. Online tic-tac-toe uses Supabase Realtime Broadcast. Social rooms use
 browser WebRTC peer-to-peer audio with a public STUN server — some NAT and
 firewall combinations need a TURN service for reliable production connectivity.
+Messenger requests short-lived relay credentials from `/api/turn-credentials`;
+production reliability still requires a deployed TURN relay and the server-only
+environment values described above.
 Voice Card Clash uses LiveKit; see `supabase/functions/livekit-token/README.md`.
 
 ## User safety and moderation

@@ -18,6 +18,12 @@ Be friendly, concise, and helpful. Reply in Moroccan Darija by default.
 If the user writes in French, English, or Modern Standard Arabic, reply in that language.
 Help users understand and use Deep-Signal features. Do not claim to perform actions on their account.`;
 
+const MESSENGER_SYSTEM_PROMPT = `You are the Deep Signal Messenger assistant.
+Help the user understand and use Messenger features, including chats, search, favorites, unread messages, blocked contacts, calls, groups, stories, and privacy.
+Explain workflows clearly and never claim to send messages, change settings, manage contacts, or perform account actions.
+Never ask for passwords, verification codes, phone numbers, or API keys.
+Be concise and reply in Moroccan Darija by default. If the user writes in French, English, or Modern Standard Arabic, reply in that language.`;
+
 const IMAGE_PROMPT = `${SYSTEM_PROMPT}
 The user is asking you to create an image from their description. Create a suitable image and, if possible, briefly describe the result in the user's language.`;
 
@@ -150,13 +156,13 @@ export default async function handler(req, res) {
     mode = 'signal',
   } = req.body ?? {};
 
-  if (mode !== 'signal' && mode !== 'image') {
+  if (mode !== 'signal' && mode !== 'image' && mode !== 'messenger') {
     return sendError(res, 400, 'INVALID_REQUEST', 'نوع الطلب غير مدعوم.');
   }
   if (typeof message !== 'string' || !message.trim() || message.length > MAX_MESSAGE_LENGTH) {
     return sendError(res, 400, 'INVALID_REQUEST', `أرسل وصفاً أو سؤالاً لا يتجاوز ${MAX_MESSAGE_LENGTH} حرف.`);
   }
-  if (mode === 'image' && image !== undefined) {
+  if (mode !== 'signal' && image !== undefined) {
     return sendError(res, 400, 'INVALID_REQUEST', 'لا يمكن إرفاق صورة عند طلب توليد صورة.');
   }
   if (image !== undefined && !validImage(image)) {
@@ -171,7 +177,7 @@ export default async function handler(req, res) {
     );
   }
 
-  const contents = mode === 'signal' ? textContents(history) : [];
+  const contents = mode !== 'image' ? textContents(history) : [];
   if (!contents) {
     return sendError(res, 400, 'INVALID_HISTORY', 'تعذّر استخدام سياق المحادثة. ابدأ رسالة جديدة وحاول مرة أخرى.');
   }
@@ -212,10 +218,14 @@ export default async function handler(req, res) {
       return sendError(res, 503, 'QUOTA_UNAVAILABLE', 'تعذّر التحقق من حد الاستخدام الآن. حاول مرة أخرى.');
     }
     if (quotaAllowed !== true) {
-      const code = mode === 'image' ? 'DAILY_IMAGE_LIMIT' : 'DAILY_CHAT_LIMIT';
+      const code = mode === 'image'
+        ? 'DAILY_IMAGE_LIMIT'
+        : mode === 'messenger' ? 'DAILY_MESSENGER_LIMIT' : 'DAILY_CHAT_LIMIT';
       const error = mode === 'image'
         ? 'وصلت إلى حد توليد الصور اليومي. حاول مجدداً غداً.'
-        : 'وصلت إلى حد المحادثات اليومي. حاول مجدداً غداً.';
+        : mode === 'messenger'
+          ? 'وصلت إلى حد مساعد Messenger اليومي. حاول مجدداً غداً.'
+          : 'وصلت إلى حد المحادثات اليومي. حاول مجدداً غداً.';
       return sendError(res, 429, code, error);
     }
   } catch {
@@ -225,7 +235,7 @@ export default async function handler(req, res) {
 
   const payload = {
     systemInstruction: {
-      parts: [{ text: mode === 'image' ? IMAGE_PROMPT : SYSTEM_PROMPT }],
+      parts: [{ text: mode === 'image' ? IMAGE_PROMPT : mode === 'messenger' ? MESSENGER_SYSTEM_PROMPT : SYSTEM_PROMPT }],
     },
     contents,
     generationConfig: mode === 'image'
