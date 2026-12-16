@@ -1,10 +1,14 @@
-import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { MessagesProvider } from '@/context/MessagesContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import MobileNav from '@/components/MobileNav';
 import CommunityGuidelinesGate from '@/components/CommunityGuidelinesGate';
+import AgeVerificationGate from '@/components/AgeVerificationGate';
+import AccountDeletionGate from '@/components/AccountDeletionGate';
 import Navbar from '@/components/Navbar';
 import Sidebar from '@/components/Sidebar';
 import PageBackground from '@/components/PageBackground';
@@ -22,7 +26,29 @@ import { DSLogo } from '@/components/icons/BrandIcons';
 import { directionForLanguage, getStoredLanguage, LANGUAGE_CHANGE_EVENT, type Language } from '@/lib/i18n';
 import { appFeatures } from '@/lib/appFeatures';
 import { isFeatureRouteEnabled } from '@/lib/featureFlags';
-import { registerPushNotifications } from '@/lib/notifications';
+import { getProtectedNavigationElements } from '@/lib/messengerNavigation';
+import { getNativeBackAction } from '@/lib/nativeBackNavigation';
+import { isPushNotificationsEnabled, shouldStartPushNotificationBootstrap } from '@/lib/pushNotificationConfig';
+import { startPushNotificationBootstrap } from '@/lib/pushNotificationBootstrap';
+
+const pushNotificationsEnabled = isPushNotificationsEnabled(import.meta.env.VITE_ENABLE_PUSH_NOTIFICATIONS);
+
+function dismissTopmostModal() {
+  const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
+  const topmostDialog = dialogs[dialogs.length - 1];
+  if (!topmostDialog) return false;
+
+  const closeButton = topmostDialog.querySelector<HTMLButtonElement>(
+    'button[type="button"][aria-label*="إغلاق" i], button[type="button"][aria-label*="اغلاق" i], button[type="button"][aria-label*="إلغاء" i], button[type="button"][aria-label*="الغاء" i], button[type="button"][aria-label*="close" i], button[type="button"][aria-label*="cancel" i], button[type="button"][aria-label*="dismiss" i], button[type="button"][aria-label*="رجوع" i], button[type="button"][aria-label*="back" i]',
+  );
+  if (closeButton) {
+    closeButton.click();
+    return true;
+  }
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  return true;
+}
 
 /*
  * Route-level code splitting.
@@ -35,6 +61,7 @@ import { registerPushNotifications } from '@/lib/notifications';
 const FeedPage = lazy(() => import('@/pages/FeedPage'));
 const ChatPage = lazy(() => import('@/pages/ChatPage'));
 const ProfilePage = lazy(() => import('@/pages/ProfilePage'));
+const ProfileFollowListPage = lazy(() => import('@/pages/ProfileFollowListPage'));
 const SearchPage = lazy(() => import('@/pages/SearchPage'));
 const DiscoverPage = lazy(() => import('@/pages/DiscoverPage'));
 const RoomsPage = lazy(() => import('@/pages/RoomsPage'));
@@ -44,12 +71,11 @@ const GamesPage = lazy(() => import('@/pages/GamesPage'));
 const VoiceCardClashPage = lazy(() => import('@/pages/VoiceCardClashPage'));
 const JokalPage = lazy(() => import('@/pages/JokalPage'));
 const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
-const AvatarOnboardingPage = lazy(() => import('@/pages/AvatarOnboardingPage'));
-const AvatarStudioPage = lazy(() => import('@/pages/AvatarStudioPage'));
 const MessengerCallsPage = lazy(() => import('@/pages/MessengerCallsPage'));
 const MessengerGroupsPage = lazy(() => import('@/pages/MessengerGroupsPage'));
 const MessengerStatusPage = lazy(() => import('@/pages/MessengerStatusPage'));
 const MessengerAssistantPage = lazy(() => import('@/pages/MessengerAssistantPage'));
+const TrashPage = lazy(() => import('@/pages/TrashPage'));
 
 function RouteFallback() {
   return (
@@ -65,10 +91,8 @@ function RouteFallback() {
 function ProtectedLayout({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const location = useLocation();
-  const inMessenger = location.pathname === '/chat'
-    || location.pathname.startsWith('/chat/')
-    || location.pathname === '/messenger'
-    || location.pathname.startsWith('/messenger/');
+  const navigationElements = getProtectedNavigationElements(location.pathname);
+  const inMessenger = navigationElements.includes('messenger-nav');
   const { status: connectionStatus, retry: retryConnection } = useSupabaseConnection();
   const [direction, setDirection] = useState<'rtl' | 'ltr'>(() =>
     localStorage.getItem('ds-language')
@@ -131,7 +155,7 @@ function ProtectedLayout({ children }: { children: ReactNode }) {
               </div>
             )}
             <main className={inMessenger
-              ? 'min-h-[calc(100dvh_-_4rem)] pb-[env(safe-area-inset-bottom)]'
+              ? 'min-h-[100dvh] pt-[env(safe-area-inset-top)] pb-[calc(var(--mobile-nav-height)_+_env(safe-area-inset-bottom))]'
               : 'min-h-[calc(100dvh_-_var(--desktop-header-height))] pb-[calc(var(--mobile-nav-height)_+_env(safe-area-inset-bottom))] lg:pb-8'}>
               <div key={location.pathname}>
                 <Suspense fallback={<RouteFallback />}>{children}</Suspense>
@@ -139,7 +163,7 @@ function ProtectedLayout({ children }: { children: ReactNode }) {
             </main>
           </div>
         </div>
-        {!inMessenger && <div className="lg:hidden"><MobileNav /></div>}
+        {navigationElements.includes('mobile-nav') && <div className="lg:hidden"><MobileNav /></div>}
         {!inMessenger && <QuickNavigationMenu />}
       </div>
     </OnlinePresenceProvider>
@@ -228,11 +252,6 @@ function AuthGate() {
     );
   }
 
-  if (profile.onboarding_completed === false) {
-    if (location.pathname !== '/onboarding') return <Navigate to="/onboarding" replace />;
-    return <Suspense fallback={<RouteFallback />}><AvatarOnboardingPage /></Suspense>;
-  }
-
   if (location.pathname === '/onboarding') return <Navigate to="/feed" replace />;
 
   if (!isFeatureRouteEnabled(location.pathname, appFeatures)) {
@@ -240,12 +259,12 @@ function AuthGate() {
   }
 
   return (
+    <AgeVerificationGate>
+    <AccountDeletionGate>
     <CommunityGuidelinesGate key={user?.id ?? 'anonymous'}>
     <MessagesProvider>
       <Routes>
         <Route path="/auth/callback" element={<AuthCallbackPage />} />
-        <Route path="/avatar" element={<ProtectedLayout><AvatarOnboardingPage /></ProtectedLayout>} />
-        {appFeatures.avatarStudio && <Route path="/avatar-studio" element={<ProtectedLayout><AvatarStudioPage /></ProtectedLayout>} />}
         <Route path="/feed" element={<ProtectedLayout><FeedPage /></ProtectedLayout>} />
         <Route path="/search" element={<ProtectedLayout><SearchPage /></ProtectedLayout>} />
         <Route path="/discover" element={<ProtectedLayout><DiscoverPage /></ProtectedLayout>} />
@@ -263,13 +282,18 @@ function AuthGate() {
         <Route path="/messenger/groups/:groupId" element={<ProtectedLayout><MessengerGroupsPage /></ProtectedLayout>} />
         <Route path="/messenger/status" element={<ProtectedLayout><MessengerStatusPage /></ProtectedLayout>} />
         <Route path="/messenger/assistant" element={<ProtectedLayout><MessengerAssistantPage /></ProtectedLayout>} />
+        <Route path="/profile/:userId/followers" element={<ProtectedLayout><ProfileFollowListPage type="followers" /></ProtectedLayout>} />
+        <Route path="/profile/:userId/following" element={<ProtectedLayout><ProfileFollowListPage type="following" /></ProtectedLayout>} />
         <Route path="/profile" element={<ProtectedLayout><ProfilePage /></ProtectedLayout>} />
         <Route path="/profile/:userId" element={<ProtectedLayout><ProfilePage /></ProtectedLayout>} />
         <Route path="/settings" element={<ProtectedLayout><SettingsPage /></ProtectedLayout>} />
+        <Route path="/trash" element={<ProtectedLayout><TrashPage /></ProtectedLayout>} />
         <Route path="*" element={<Navigate to="/feed" replace />} />
       </Routes>
     </MessagesProvider>
     </CommunityGuidelinesGate>
+    </AccountDeletionGate>
+    </AgeVerificationGate>
   );
 }
 
@@ -278,11 +302,55 @@ function PushNotificationBootstrap() {
   const userId = user?.id;
 
   useEffect(() => {
-    if (!userId) return;
-    void registerPushNotifications(userId).catch((error: unknown) => {
-      console.error('Push notification registration failed:', error);
-    });
+    const isNativePlatform = Capacitor.isNativePlatform();
+    if (!shouldStartPushNotificationBootstrap(import.meta.env.VITE_ENABLE_PUSH_NOTIFICATIONS, userId, isNativePlatform)) return;
+
+    void startPushNotificationBootstrap(import.meta.env.VITE_ENABLE_PUSH_NOTIFICATIONS, userId, isNativePlatform)
+      .catch((error: unknown) => {
+        console.error('Push notification registration failed:', error);
+      });
   }, [userId]);
+
+  return null;
+}
+
+function NativeBackButtonHandler() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const currentPath = useRef(location.pathname);
+  currentPath.current = location.pathname;
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let active = true;
+    let listener: { remove: () => Promise<void> } | null = null;
+
+    void CapacitorApp.addListener('backButton', () => {
+      const hasModal = document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
+      const historyIndex = Number(window.history.state?.idx ?? 0);
+      const action = getNativeBackAction(currentPath.current, hasModal, historyIndex);
+
+      if (action === 'dismiss-modal') {
+        dismissTopmostModal();
+      } else if (action === 'navigate-back') {
+        navigate(-1);
+      } else if (action === 'navigate-feed') {
+        navigate('/feed', { replace: true });
+      } else {
+        void CapacitorApp.exitApp();
+      }
+    }).then((registeredListener) => {
+      if (active) listener = registeredListener;
+      else void registeredListener.remove();
+    }).catch((error: unknown) => {
+      console.error('Android back-button navigation could not be registered:', error);
+    });
+
+    return () => {
+      active = false;
+      if (listener) void listener.remove();
+    };
+  }, [navigate]);
 
   return null;
 }
@@ -291,11 +359,12 @@ export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-      <PushNotificationBootstrap />
-      <BrowserRouter>
-        <AuthGate />
-      </BrowserRouter>
-    </AuthProvider>
+        {pushNotificationsEnabled && <PushNotificationBootstrap />}
+        <BrowserRouter>
+          <NativeBackButtonHandler />
+          <AuthGate />
+        </BrowserRouter>
+      </AuthProvider>
     </ThemeProvider>
   );
 }

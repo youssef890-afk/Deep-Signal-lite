@@ -283,25 +283,25 @@
    ============================================ */
 
 :root, [data-theme="obsidian"], [data-theme="crimson"], [data-theme="golden"], [data-theme="royal"] {
-  --accent: #8B5CF6;
-  --accent-foreground: #FFFFFF;
-  --accent-secondary: #3B82F6;
-  --accent-glow: rgba(139, 92, 246, .3);
-  --accent-soft: rgba(139, 92, 246, .13);
-  --accent-ring: rgba(167, 139, 250, .42);
-  --accent-gradient: linear-gradient(135deg, #A855F7, #6366F1);
+  --accent: #F59E0B;
+  --accent-foreground: #18181B;
+  --accent-secondary: #D97706;
+  --accent-glow: rgba(245, 158, 11, .3);
+  --accent-soft: rgba(245, 158, 11, .13);
+  --accent-ring: rgba(251, 191, 36, .42);
+  --accent-gradient: linear-gradient(135deg, #FBBF24, #D97706);
   --bg: #09090b;
   --bg-base: var(--bg);
   --surface: rgba(16, 16, 24, .92);
   --surface-2: rgba(23, 23, 34, .96);
-  --border: rgba(168, 85, 247, .16);
+  --border: rgba(245, 158, 11, .16);
   --text: #F5F3FF;
   --text-muted: #AAA8B8;
   --radius: 16px;
   --radius-card: 18px;
   --radius-control: 12px;
   --desktop-header-height: 76px;
-  --mobile-nav-height: 72px;
+  --mobile-nav-height: 82px;
   --page-max-width: 1280px;
   --page-gutter: clamp(12px, 3vw, 24px);
   --space-1: 4px;
@@ -372,8 +372,8 @@
   }
 
   .ds-chat-shell {
-    height: calc(100dvh - var(--desktop-header-height) - var(--mobile-nav-height) - env(safe-area-inset-bottom) - 12px);
-    min-height: min(340px, calc(100dvh - var(--desktop-header-height) - var(--mobile-nav-height) - env(safe-area-inset-bottom) - 12px));
+    height: calc(100dvh - var(--mobile-nav-height) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    min-height: min(340px, calc(100dvh - var(--mobile-nav-height) - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
   }
 
   .ds-chat-shell > div { min-height: 0; }
@@ -395,8 +395,8 @@
 
 @media (min-width: 1024px) {
   .ds-chat-shell {
-    height: calc(100dvh - var(--desktop-header-height) - 3rem);
-    min-height: 480px;
+    height: calc(100dvh - var(--mobile-nav-height) - env(safe-area-inset-bottom));
+    min-height: min(480px, calc(100dvh - var(--mobile-nav-height) - env(safe-area-inset-bottom)));
   }
 }
 

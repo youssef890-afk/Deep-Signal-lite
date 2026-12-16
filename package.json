@@ -9,15 +9,15 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "test": "node --experimental-strip-types --test tests/apiChat.test.js tests/openSourceApplication.test.ts tests/ticTacToe.test.ts tests/voiceCardClash.test.ts tests/featureFlags.test.ts tests/profileAndMessageReliability.test.ts tests/jokalPersistenceErrors.test.ts",
+    "test": "node --experimental-strip-types --test tests/apiChat.test.js tests/openSourceApplication.test.ts tests/ticTacToe.test.ts tests/voiceCardClash.test.ts tests/featureFlags.test.ts tests/profileAndMessageReliability.test.ts tests/jokalPersistenceErrors.test.ts tests/photoEditorCanvas.test.ts tests/mediaUpload.test.ts",
     "voices:samples": "node --env-file=.env scripts/voice-samples.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.2",
+    "@capacitor/app": "^8.1.2",
     "@capacitor/cli": "^8.6.2",
     "@capacitor/core": "^8.6.2",
     "@capacitor/push-notifications": "^8.1.3",
-    "@mediapipe/tasks-vision": "^1.2.2",
     "@supabase/supabase-js": "^2.57.4",
     "browser-image-compression": "^2.0.2",
     "flag-icons": "^7.6.0",

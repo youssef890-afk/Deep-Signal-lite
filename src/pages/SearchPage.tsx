@@ -32,7 +32,7 @@ function sanitizeSearchTerm(value: string): string {
 
 export default function SearchPage() {
   const { user } = useAuth();
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState(() => new URLSearchParams(window.location.search).get('q') ?? '');
   const [results, setResults] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchError, setSearchError] = useState('');

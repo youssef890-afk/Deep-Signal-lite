@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
+import { sendPushToUser } from '@/lib/notifications';
 import { useAuth } from '@/context/AuthContext';
 import { useMessages } from '@/context/MessagesContext';
 import { useDirectCall } from '@/hooks/useDirectCall';
@@ -14,9 +15,17 @@ import { useModalScrollLock } from '@/hooks/useModalLayer';
 import { getStoredDirection, getStoredLanguage, translate, type TranslationKey } from '@/lib/i18n';
 import { readBooleanPreference } from '@/lib/localPreferences';
 import { mergeMessages } from '@/lib/messageOrdering';
+import {
+  formatSafeMessengerError,
+  getSafeMessengerErrorCode,
+  getSafeMessengerErrorDiagnostics,
+  insertMessengerRow,
+  loadMessengerRows,
+} from '@/lib/messengerQuery';
 
 const MESSAGE_PAGE_SIZE = 50;
 const CONVERSATION_PAGE_SIZE = 50;
+const MAX_TEXT_MESSAGE_LENGTH = 2_000;
 const MAX_VOICE_NOTE_DURATION_MS = 120_000;
 
 interface ConversationRpcRow {
@@ -92,7 +101,11 @@ export default function ChatPage() {
   const [hasMoreConversations, setHasMoreConversations] = useState(false);
   const [olderConversationsLoading, setOlderConversationsLoading] = useState(false);
   const [activeUser, setActiveUser] = useState<Profile | null>(null);
+  const [activeUserLoading, setActiveUserLoading] = useState(false);
+  const [activeUserError, setActiveUserError] = useState('');
+  const [activeUserRetry, setActiveUserRetry] = useState(0);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [messageLoadFailed, setMessageLoadFailed] = useState(false);
   const [newMessage, setNewMessage] = useState('');
   const [messageError, setMessageError] = useState('');
   const [conversationError, setConversationError] = useState('');
@@ -128,12 +141,17 @@ export default function ChatPage() {
   const markMessagesRead = useCallback(async (messageIds: string[]) => {
     if (!user || messageIds.length === 0) return;
     const sendReceipt = readBooleanPreference('readReceipts');
-    const { error } = await supabase.rpc('mark_messenger_messages_read', {
-      p_message_ids: messageIds,
-      p_send_receipt: sendReceipt,
-    });
-    if (error) {
-      console.error('Messages could not be marked as read:', error);
+    try {
+      const { error } = await supabase.rpc('mark_messenger_messages_read', {
+        p_message_ids: messageIds,
+        p_send_receipt: sendReceipt,
+      });
+      if (error) {
+        console.error('Messages could not be marked as read:', { code: getSafeMessengerErrorCode(error) });
+        return;
+      }
+    } catch (error) {
+      console.error('Message read-state request failed:', { code: getSafeMessengerErrorCode(error) });
       return;
     }
     if (sendReceipt) {
@@ -172,7 +190,9 @@ export default function ChatPage() {
     ]);
     const errors = [favoritesResult.error, blockedResult.error].filter(Boolean);
     if (errors.length) {
-      console.error('Messenger inbox filters could not be loaded:', errors);
+      console.error('Messenger inbox filters could not be loaded:', {
+        codes: errors.map(getSafeMessengerErrorCode),
+      });
       setInboxMetadataError('تعذر تحميل المفضلة أو قائمة الحظر. تحقق من تحديث قاعدة البيانات.');
     } else {
       setInboxMetadataError('');
@@ -203,7 +223,7 @@ export default function ChatPage() {
       ? await supabase.from('messenger_favorites').delete().eq('owner_id', user.id).eq('partner_id', partnerId)
       : await supabase.from('messenger_favorites').insert({ owner_id: user.id, partner_id: partnerId });
     if (error) {
-      console.error('Messenger favorite could not be updated:', error);
+      console.error('Messenger favorite could not be updated:', { code: getSafeMessengerErrorCode(error) });
       setInboxMetadataError('تعذر تحديث المفضلة. تحقق من الاتصال ثم أعد المحاولة.');
       return;
     }
@@ -222,7 +242,7 @@ export default function ChatPage() {
       .eq('blocker_id', user.id)
       .eq('blocked_id', blockedId);
     if (error) {
-      console.error('Blocked Messenger contact could not be unblocked:', error);
+      console.error('Blocked Messenger contact could not be unblocked:', { code: getSafeMessengerErrorCode(error) });
       setInboxMetadataError('تعذر إلغاء الحظر. حاول مرة أخرى.');
       return;
     }
@@ -235,22 +255,32 @@ export default function ChatPage() {
   ) => {
     if (!user) return;
     const requestId = ++conversationRequestRef.current;
-    if (append) setOlderConversationsLoading(true);
-    else if (!cursor) setLoading(true);
-    setConversationError('');
 
     try {
-      const { data, error } = await supabase.rpc('list_my_conversations', {
-        p_limit: CONVERSATION_PAGE_SIZE,
-        ...(cursor && {
-          p_before_created_at: cursor.createdAt,
-          p_before_id: cursor.id,
+      const result = await loadMessengerRows<ConversationRpcRow>(
+        () => supabase.rpc('list_my_conversations', {
+          p_limit: CONVERSATION_PAGE_SIZE,
+          p_before_created_at: cursor?.createdAt ?? null,
+          p_before_id: cursor?.id ?? null,
         }),
-      });
+        (state) => {
+          if (state.status !== 'loading' || requestId !== conversationRequestRef.current) return;
+          setConversationError('');
+          if (append) setOlderConversationsLoading(true);
+          else if (!cursor) setLoading(true);
+        },
+      );
       if (requestId !== conversationRequestRef.current) return;
-      if (error || !data) throw error ?? new Error('Conversation list could not be loaded');
+      if (result.status === 'error') {
+        console.error('Conversation list could not be loaded:', getSafeMessengerErrorDiagnostics(result.error));
+        setConversationError(formatSafeMessengerError(
+          result.error,
+          translate(getStoredLanguage(), 'conversationLoadError'),
+        ));
+        return;
+      }
 
-      const rows = data as ConversationRpcRow[];
+      const rows = result.rows;
       const nextPage = rows.map(conversationFromRow);
       setConversations((previous) => {
         const merged = new Map(previous.map((conversation) => [conversation.otherUser.id, conversation]));
@@ -262,8 +292,8 @@ export default function ChatPage() {
       setHasMoreConversations(rows.length === CONVERSATION_PAGE_SIZE);
     } catch (error) {
       if (requestId !== conversationRequestRef.current) return;
-      console.error('Conversation list could not be loaded:', error);
-      setConversationError(translate(getStoredLanguage(), 'conversationLoadError'));
+      console.error('Conversation list state update failed:', getSafeMessengerErrorDiagnostics(error));
+      setConversationError(formatSafeMessengerError(error, translate(getStoredLanguage(), 'conversationLoadError')));
     } finally {
       if (requestId === conversationRequestRef.current) {
         if (append) setOlderConversationsLoading(false);
@@ -274,14 +304,16 @@ export default function ChatPage() {
 
   const refreshConversationHead = useCallback(async () => {
     if (!user) return;
-    const { data, error } = await supabase.rpc('list_my_conversations', {
+    const result = await loadMessengerRows<ConversationRpcRow>(() => supabase.rpc('list_my_conversations', {
       p_limit: CONVERSATION_PAGE_SIZE,
-    });
-    if (error || !data) {
-      console.error('Conversation list refresh failed:', error);
+      p_before_created_at: null,
+      p_before_id: null,
+    }));
+    if (result.status === 'error') {
+      console.error('Conversation list refresh failed:', getSafeMessengerErrorDiagnostics(result.error));
       return;
     }
-    const head = (data as ConversationRpcRow[]).map(conversationFromRow);
+    const head = result.rows.map(conversationFromRow);
     setConversations((previous) => {
       const merged = new Map(previous.map((conversation) => [conversation.otherUser.id, conversation]));
       for (const conversation of head) merged.set(conversation.otherUser.id, conversation);
@@ -289,7 +321,7 @@ export default function ChatPage() {
         Date.parse(second.lastMessage?.created_at ?? '') - Date.parse(first.lastMessage?.created_at ?? '')
       );
     });
-    setHasMoreConversations((data as ConversationRpcRow[]).length === CONVERSATION_PAGE_SIZE);
+    setHasMoreConversations(result.rows.length === CONVERSATION_PAGE_SIZE);
   }, [user]);
 
   useEffect(() => {
@@ -309,47 +341,79 @@ export default function ChatPage() {
   useEffect(() => {
     if (!activeUserId) {
       setActiveUser(null);
+      setActiveUserError('');
+      setActiveUserLoading(false);
       return;
     }
-    supabase
-      .from('profiles')
-      .select('id, username, full_name, avatar_url, bio, created_at, cover_url, display_id')
-      .eq('id', activeUserId)
-      .maybeSingle()
-      .then(({ data }) => setActiveUser(data as Profile | null));
-  }, [activeUserId]);
+    let active = true;
+    setActiveUser(null);
+    setActiveUserError('');
+    setActiveUserLoading(true);
+    const loadActiveUser = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('id, username, full_name, avatar_url, bio, created_at, cover_url, display_id')
+          .eq('id', activeUserId)
+          .maybeSingle();
+        if (error) throw error;
+        if (!data) throw new Error('Conversation partner profile was not found.');
+        if (active) setActiveUser(data as Profile);
+      } catch (error) {
+        console.error('Conversation partner profile could not be loaded:', { code: getSafeMessengerErrorCode(error) });
+        if (active) setActiveUserError(formatSafeMessengerError(error, 'تعذر تحميل بيانات هذا المستخدم.'));
+      } finally {
+        if (active) setActiveUserLoading(false);
+      }
+    };
+    void loadActiveUser();
+    return () => { active = false; };
+  }, [activeUserId, activeUserRetry]);
 
   // Load messages for active conversation
   const loadMessages = useCallback(async () => {
     if (!user || !activeUserId) return;
     const requestId = ++messageRequestRef.current;
     const threadKey = `${user.id}:${activeUserId}`;
-    const { data, error } = await supabase
-      .from('messages')
-      .select('*')
-      .or(`and(sender_id.eq.${user.id},receiver_id.eq.${activeUserId}),and(sender_id.eq.${activeUserId},receiver_id.eq.${user.id})`)
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .limit(MESSAGE_PAGE_SIZE);
+    try {
+      const result = await loadMessengerRows<Message>(() => supabase
+        .from('messages')
+        .select('*')
+        .or(`and(sender_id.eq.${user.id},receiver_id.eq.${activeUserId}),and(sender_id.eq.${activeUserId},receiver_id.eq.${user.id})`)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(MESSAGE_PAGE_SIZE));
 
-    if (requestId !== messageRequestRef.current || activeThreadRef.current !== threadKey) return;
+      if (requestId !== messageRequestRef.current || activeThreadRef.current !== threadKey) return;
 
-    if (error || !data) {
-      console.error('Conversation messages could not be loaded:', error);
-      setMessageError(t('messageLoadError'));
-      return;
-    }
+      if (result.status === 'error') {
+        console.error('Conversation messages could not be loaded:', getSafeMessengerErrorDiagnostics(result.error));
+        setMessageLoadFailed(true);
+        setMessageError(formatSafeMessengerError(result.error, t('messageLoadError')));
+        return;
+      }
 
-    setMessageError('');
-    const newestPage = mergeMessages([...(data as Message[])].reverse());
-    setMessages((previous) => mergeMessages(previous, newestPage));
-    setHasOlderMessages(data.length === MESSAGE_PAGE_SIZE);
+      setMessageLoadFailed(false);
+      setMessageError('');
+      const newestPage = mergeMessages([...result.rows].reverse());
+      setMessages((previous) => mergeMessages(previous, newestPage));
+      setHasOlderMessages(result.rows.length === MESSAGE_PAGE_SIZE);
 
-    const unread = newestPage.filter(
-      (message) => message.receiver_id === user.id && !message.read_at
-    );
-    if (unread.length && document.visibilityState === 'visible') {
-      await markMessagesRead(unread.map((message) => message.id));
+      const unread = newestPage.filter(
+        (message) => message.receiver_id === user.id && !message.read_at
+      );
+      if (unread.length && document.visibilityState === 'visible') {
+        try {
+          await markMessagesRead(unread.map((message) => message.id));
+        } catch (error) {
+          console.error('Conversation read receipts could not be updated:', { code: getSafeMessengerErrorCode(error) });
+        }
+      }
+    } catch (error) {
+      if (requestId !== messageRequestRef.current || activeThreadRef.current !== threadKey) return;
+      console.error('Conversation messages could not be processed:', getSafeMessengerErrorDiagnostics(error));
+      setMessageLoadFailed(true);
+      setMessageError(formatSafeMessengerError(error, t('messageLoadError')));
     }
   }, [user, activeUserId, markMessagesRead]);
 
@@ -362,6 +426,7 @@ export default function ChatPage() {
     }
     setMessages([]);
     setHasOlderMessages(false);
+    setMessageLoadFailed(false);
     setMessageError('');
     setMessageLoading(true);
     void loadMessages().finally(() => {
@@ -390,8 +455,8 @@ export default function ChatPage() {
       setMessages((previous) => mergeMessages(olderPage, previous));
       setHasOlderMessages(data.length === MESSAGE_PAGE_SIZE);
     } catch (error) {
-      console.error('Older conversation messages could not be loaded:', error);
-      setMessageError(t('messageLoadError'));
+      console.error('Older conversation messages could not be loaded:', getSafeMessengerErrorDiagnostics(error));
+      setMessageError(formatSafeMessengerError(error, t('messageLoadError')));
     } finally {
       if (activeThreadRef.current === threadKey) setOlderMessagesLoading(false);
     }
@@ -401,6 +466,18 @@ export default function ChatPage() {
   useEffect(() => {
     if (!user || !activeUserId) return;
 
+    let active = true;
+    const handleRealtimeMessage = (newMsg: Message) => {
+      const isRelevant =
+        (newMsg.sender_id === user.id && newMsg.receiver_id === activeUserId) ||
+        (newMsg.sender_id === activeUserId && newMsg.receiver_id === user.id);
+      if (!isRelevant) return;
+
+      setMessages((previous) => mergeMessages(previous, [newMsg]));
+      if (newMsg.receiver_id === user.id && document.visibilityState === 'visible') {
+        void markMessagesRead([newMsg.id]);
+      }
+    };
     const channel = supabase
       .channel(`chat-${user.id}-${activeUserId}-${Date.now()}`, { config: { private: true } })
       .on(
@@ -409,24 +486,34 @@ export default function ChatPage() {
           event: 'INSERT',
           schema: 'public',
           table: 'messages',
+          filter: `sender_id=eq.${user.id}`,
         },
         (payload) => {
-          const newMsg = payload.new as Message;
-          const isRelevant =
-            (newMsg.sender_id === user.id && newMsg.receiver_id === activeUserId) ||
-            (newMsg.sender_id === activeUserId && newMsg.receiver_id === user.id);
-          if (!isRelevant) return;
-
-          setMessages((prev) => mergeMessages(prev, [newMsg]));
-
-          if (newMsg.receiver_id === user.id && document.visibilityState === 'visible') {
-            void markMessagesRead([newMsg.id]);
-          }
+          handleRealtimeMessage(payload.new as Message);
         }
       )
-      .subscribe();
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+          filter: `receiver_id=eq.${user.id}`,
+        },
+        (payload) => {
+          handleRealtimeMessage(payload.new as Message);
+        }
+      )
+      .subscribe((status, error) => {
+        if (!active || (status !== 'CHANNEL_ERROR' && status !== 'TIMED_OUT')) return;
+        console.warn('Conversation Realtime subscription is unavailable; initial message loading remains active:', {
+          status,
+          code: getSafeMessengerErrorCode(error),
+        });
+      });
 
     return () => {
+      active = false;
       supabase.removeChannel(channel);
     };
   }, [user, activeUserId, markMessagesRead]);
@@ -445,7 +532,13 @@ export default function ChatPage() {
         },
         () => { void refreshConversationHead(); }
       )
-      .subscribe();
+      .subscribe((status, error) => {
+        if (status !== 'CHANNEL_ERROR' && status !== 'TIMED_OUT') return;
+        console.warn('Conversation-list Realtime refresh is unavailable:', {
+          status,
+          code: getSafeMessengerErrorCode(error),
+        });
+      });
     return () => { void supabase.removeChannel(channel); };
   }, [user, refreshConversationHead]);
 
@@ -501,11 +594,22 @@ export default function ChatPage() {
       audio_url: path,
       audio_duration_ms: durationMs,
     }).select().single();
-    if (error) {
-      await supabase.storage.from('voice-notes').remove([path]);
-      throw error;
+    if (error || !data) {
+      const { error: cleanupError } = await supabase.storage.from('voice-notes').remove([path]);
+      if (cleanupError) {
+        console.error('Voice note cleanup failed after message insert rejection:', getSafeMessengerErrorDiagnostics(cleanupError));
+      }
+      throw error ?? new Error('Messenger message insert returned no saved row');
     }
     setMessages((previous) => mergeMessages(previous, [data as Message]));
+    void sendPushToUser({
+      userId: activeUserId,
+      title: 'Deep Signal',
+      body: 'Voice message',
+      messageId: data.id,
+    }).catch((pushError: unknown) => {
+      console.error('Voice message push notification failed:', pushError);
+    });
     void refreshConversationHead();
     void refreshUnread();
   };
@@ -590,23 +694,38 @@ export default function ChatPage() {
 
   const handleSend = async () => {
     if (!newMessage.trim() || !user || !activeUserId) return;
+    const content = newMessage.trim();
+    if (content.length > MAX_TEXT_MESSAGE_LENGTH) {
+      setMessageError(`الحد الأقصى للرسالة هو ${MAX_TEXT_MESSAGE_LENGTH} حرف.`);
+      return;
+    }
+
     setSending(true);
     setMessageError('');
-    const content = newMessage.trim();
     setNewMessage('');
 
     try {
-      const { data, error } = await supabase
-        .from('messages')
-        .insert({ sender_id: user.id, receiver_id: activeUserId, content })
-        .select()
-        .single();
-      if (error || !data) throw error ?? new Error('Message was not saved');
-      setMessages((prev) => mergeMessages(prev, [data as Message]));
+      const data = await insertMessengerRow<
+        { sender_id: string; receiver_id: string; content: string },
+        Message
+      >(
+        { sender_id: user.id, receiver_id: activeUserId, content },
+        (message) => supabase.from('messages').insert(message).select().single(),
+      );
+      setMessages((prev) => mergeMessages(prev, [data]));
+      void sendPushToUser({
+        userId: activeUserId,
+        title: 'Deep Signal',
+        body: data.content,
+        messageId: data.id,
+      }).catch((pushError: unknown) => {
+        console.error('Message push notification failed:', pushError);
+      });
       void refreshConversationHead();
-    } catch {
+    } catch (error) {
+      console.error('Direct message could not be sent:', getSafeMessengerErrorDiagnostics(error));
       setNewMessage(content);
-      setMessageError('تعذر إرسال الرسالة. تحقق من الاتصال وحاول مرة أخرى.');
+      setMessageError(formatSafeMessengerError(error, 'تعذر إرسال الرسالة. تحقق من الاتصال وحاول مرة أخرى.'));
     } finally {
       setSending(false);
     }
@@ -615,24 +734,15 @@ export default function ChatPage() {
   const displayName = (p: Profile) => p.full_name || p.username;
 
   return (
-    <div className="ds-chat-shell ds-page-shell mt-3 overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-lg)] sm:mt-4">
+    <div className="ds-chat-shell w-full min-w-0 overflow-hidden bg-[var(--surface)] text-[var(--text)]">
       <div className="flex h-full min-w-0">
         <aside className={`flex w-full shrink-0 flex-col border-l border-white/[0.08] bg-[var(--surface)] md:w-[260px] xl:w-[286px] ${activeUserId ? 'hidden md:flex' : 'flex'}`}>
           <header className="border-b border-white/[0.08] px-4 pb-4 pt-5">
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4">
               <div>
                 <p className="font-mono text-[9px] font-semibold text-[var(--accent)]">{t('directMessages')}</p>
                 <h1 className="mt-1 text-xl font-bold tracking-tight">المحادثات</h1>
               </div>
-              <button
-                type="button"
-                onClick={() => navigate('/search', { state: { messengerReturnTo } })}
-                aria-label="إضافة مستخدم"
-                title="إضافة مستخدم"
-                className="grid h-9 w-9 place-items-center rounded-lg border border-white/10 bg-white/[0.035] text-[var(--accent)] transition hover:bg-[var(--accent)]/10"
-              >
-                <UserRoundPlus className="h-[18px] w-[18px]" />
-              </button>
             </div>
             <label className="relative block">
               <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/35" />
@@ -644,28 +754,6 @@ export default function ChatPage() {
                 className="h-11 w-full rounded-[var(--radius-control)] border border-[var(--border)] bg-black/20 ps-9 pe-3 text-sm text-white outline-none placeholder:text-white/35 transition focus:border-[var(--accent)]/45 focus:ring-2 focus:ring-[var(--accent)]/15"
               />
             </label>
-            <div className="mt-3 grid grid-cols-4 gap-1" role="group" aria-label="تصفية المحادثات">
-              {([
-                ['all', 'All'],
-                ['favorites', 'Favorites'],
-                ['unread', 'Unread'],
-                ['blocked', 'Blocked'],
-              ] as const).map(([filter, label]) => (
-                <button
-                  key={filter}
-                  type="button"
-                  aria-pressed={inboxFilter === filter}
-                  onClick={() => setInboxFilter(filter)}
-                  className={`min-h-8 rounded-lg px-1 text-[9px] font-semibold transition sm:text-[10px] ${
-                    inboxFilter === filter
-                      ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                      : 'text-white/45 hover:bg-white/[0.05] hover:text-white/80'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
           </header>
 
           <div className="flex items-center justify-between px-4 pb-2 pt-4">
@@ -693,7 +781,16 @@ export default function ChatPage() {
             ) : loading ? (
               <div className="flex items-center justify-center py-12"><Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" /></div>
             ) : conversationError ? (
-              <p role="alert" className="px-4 py-10 text-center text-xs leading-6 text-[var(--error)]">{conversationError}</p>
+              <div role="alert" className="mx-3 my-5 rounded-2xl border border-gold-500/20 bg-gradient-to-b from-gold-500/[0.06] to-transparent px-4 py-6 text-center">
+                <span className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-full border border-gold-500/20 bg-gold-500/[0.08] text-gold-300">
+                  <MessageCircle className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <p className="text-sm font-semibold text-white">تعذر تحميل المحادثات حالياً</p>
+                <p className="mt-2 text-xs leading-5 text-white/50">{conversationError}</p>
+                <button type="button" onClick={() => void loadConversationPage()} className="mt-4 rounded-xl border border-gold-500/30 px-4 py-2 text-xs font-semibold text-gold-300 transition hover:bg-gold-500/10">
+                  إعادة المحاولة
+                </button>
+              </div>
             ) : filteredConversations.length === 0 ? (
               <div className="px-4 py-10 text-center">
                 <MessageCircle className="mx-auto mb-3 h-7 w-7 text-white/20" />
@@ -704,7 +801,7 @@ export default function ChatPage() {
                       ? 'ما عندك حتى محادثة مفضلة.'
                       : inboxFilter === 'unread'
                         ? 'ما عندك حتى رسالة غير مقروءة.'
-                        : 'مازال ما عندك محادثات. قلب على شخص وبدا أول حديث.'}
+                        : 'لا توجد محادثات حالياً'}
                 </p>
                 {inboxFilter === 'all' && <button type="button" onClick={() => navigate('/search', { state: { messengerReturnTo } })} className="mt-4 border-b border-[var(--accent)]/60 pb-1 text-xs font-semibold text-[var(--accent)]">البحث عن أشخاص</button>}
               </div>
@@ -768,13 +865,54 @@ export default function ChatPage() {
               </button>
             )}
           </div>
-          <footer className="border-t border-white/[0.08] px-4 py-3 text-[9px] text-white/30">
-            <span className="font-mono">{t('privateConversation')}</span><span className="float-end text-[var(--success)]">● متصل</span>
+          <footer className="border-t border-white/[0.08] px-2 py-2">
+            <div className="grid grid-cols-[repeat(4,minmax(0,1fr))_36px] gap-1" role="group" aria-label="تصفية المحادثات">
+              {([
+                ['all', 'الكل'],
+                ['favorites', 'المفضلة'],
+                ['unread', 'غير مقروء'],
+                ['blocked', 'محظور'],
+              ] as const).map(([filter, label]) => (
+                <button
+                  key={filter}
+                  type="button"
+                  aria-pressed={inboxFilter === filter}
+                  onClick={() => setInboxFilter(filter)}
+                  className={`min-h-8 min-w-0 truncate rounded-lg px-1 text-[8px] font-semibold transition sm:text-[9px] ${
+                    inboxFilter === filter
+                      ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'text-white/45 hover:bg-white/[0.05] hover:text-white/80'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => navigate('/search', { state: { messengerReturnTo } })}
+                aria-label="إضافة مستخدم"
+                title="إضافة مستخدم"
+                className="grid h-8 w-9 place-items-center rounded-lg border border-white/10 bg-white/[0.035] text-[var(--accent)] transition hover:bg-[var(--accent)]/10"
+              >
+                <UserRoundPlus className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-2 flex items-center justify-between px-2 text-[9px] text-white/30">
+              <span className="font-mono">{t('privateConversation')}</span>
+              <span className="text-[var(--success)]">● متصل</span>
+            </div>
           </footer>
         </aside>
 
         <section className={`min-w-0 flex-1 flex-col bg-[var(--bg)] ${activeUserId ? 'flex' : 'hidden md:flex'}`}>
-          {activeUser ? (
+          {activeUserLoading ? (
+            <div className="flex h-full min-h-64 items-center justify-center gap-2 text-xs text-white/55" role="status"><Loader2 className="h-4 w-4 animate-spin" /> جارٍ تحميل المحادثة…</div>
+          ) : activeUserError ? (
+            <div className="flex h-full min-h-64 flex-col items-center justify-center px-6 text-center">
+              <p role="alert" className="text-xs text-white/60">{activeUserError}</p>
+              <button type="button" onClick={() => setActiveUserRetry((retry) => retry + 1)} className="mt-4 rounded-xl border border-[var(--accent)]/25 px-4 py-2 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/10">إعادة المحاولة</button>
+            </div>
+          ) : activeUser ? (
             <>
               <header className="flex min-h-[68px] items-center gap-3 border-b border-white/[0.08] px-3 sm:px-5">
                 <button type="button" onClick={() => navigate('/chat')} aria-label="العودة للمحادثات" className="grid h-9 w-9 shrink-0 place-items-center rounded-[var(--radius-control)] text-white/55 transition hover:bg-white/[0.06] hover:text-white md:hidden"><ArrowLeft className="h-5 w-5" /></button>
@@ -794,6 +932,25 @@ export default function ChatPage() {
               <div className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6" style={{ backgroundImage: 'radial-gradient(rgba(255,255,255,0.035) 0.7px, transparent 0.7px)', backgroundSize: '18px 18px' }}>
                 {messageLoading && messages.length === 0 ? (
                   <div className="flex h-full min-h-64 items-center justify-center gap-2 text-xs text-white/55" role="status"><Loader2 className="h-4 w-4 animate-spin" /> جارٍ تحميل الرسائل…</div>
+                ) : messageLoadFailed && messages.length === 0 ? (
+                  <div className="flex h-full min-h-64 flex-col items-center justify-center px-6 text-center">
+                    <p role="alert" className="max-w-sm text-xs leading-5 text-white/55">{messageError || t('messageLoadError')}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const threadKey = activeThreadKey;
+                        setMessageLoadFailed(false);
+                        setMessageError('');
+                        setMessageLoading(true);
+                        void loadMessages().finally(() => {
+                          if (activeThreadRef.current === threadKey) setMessageLoading(false);
+                        });
+                      }}
+                      className="mt-4 rounded-xl border border-[var(--accent)]/25 px-4 py-2 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/10"
+                    >
+                      إعادة المحاولة
+                    </button>
+                  </div>
                 ) : messages.length === 0 ? (
                   <div className="flex h-full min-h-64 flex-col items-center justify-center text-center">
                     <span className="mb-4 rounded-full border border-[var(--accent)]/20 bg-[var(--accent)]/[0.06] p-1"><AnimatedAvatar src={activeUser.avatar_url} name={displayName(activeUser)} size="xl" /></span>
@@ -817,11 +974,15 @@ export default function ChatPage() {
                       const prevMessage = messages[index - 1];
                       const showAvatar = !isMine && (!prevMessage || prevMessage.sender_id !== msg.sender_id);
                       return (
-                        <div key={msg.id} className={`flex items-end gap-2 ${isMine ? 'justify-start' : 'justify-end'} animate-slide-up`}>
+                        <div key={msg.id} dir="ltr" className={`flex items-end gap-2 animate-slide-up ${isMine ? 'justify-end' : 'justify-start'}`}>
                           {!isMine && <div className="w-7 shrink-0">{showAvatar && <AnimatedAvatar src={activeUser.avatar_url} name={displayName(activeUser)} size="xs" />}</div>}
-                          <div className={`max-w-[min(78%,560px)] px-4 py-2.5 text-sm leading-6 ${isMine ? 'rounded-[14px_14px_4px_14px] border border-[var(--accent)]/15 bg-[var(--accent)]/[0.09] text-white' : 'rounded-[14px_14px_14px_4px] border border-white/[0.08] bg-white/[0.045] text-white/90'}`}>
+                          <div dir="auto" className={`w-fit min-w-16 max-w-[80%] break-words px-4 py-2.5 text-sm leading-6 shadow-md ${
+                            isMine
+                              ? 'rounded-[18px_18px_4px_18px] border border-gold-400/30 bg-gradient-to-br from-gold-600 to-gold-700 text-white shadow-gold-950/20'
+                              : 'rounded-[18px_18px_18px_4px] border border-zinc-700 bg-zinc-800/95 text-white shadow-black/20'
+                          }`}>
                             {msg.message_type === 'audio' && msg.audio_url ? <VoiceNotePlayer path={msg.audio_url} durationMs={msg.audio_duration_ms ?? 0} /> : <p className="whitespace-pre-wrap break-words">{msg.content}</p>}
-                            <time className={`mt-1 block text-[9px] ${isMine ? 'text-[var(--accent)]/55' : 'text-white/35'}`}>{formatTime(msg.created_at)}</time>
+                            <time className={`mt-1 block text-end text-[9px] ${isMine ? 'text-gold-100/70' : 'text-white/45'}`}>{formatTime(msg.created_at)}</time>
                           </div>
                         </div>
                       );
@@ -851,6 +1012,7 @@ export default function ChatPage() {
                 <div className="flex items-end gap-2 rounded-[var(--radius-control)] border border-white/[0.1] bg-white/[0.035] p-1.5 focus-within:border-[var(--accent)]/35">
                   <textarea
                     value={newMessage}
+                    maxLength={MAX_TEXT_MESSAGE_LENGTH}
                     onChange={(event) => { setNewMessage(event.target.value); setMessageError(''); }}
                     onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void handleSend(); } }}
                     placeholder={`راسل ${activeUser.username}...`}
@@ -859,7 +1021,7 @@ export default function ChatPage() {
                   />
                   <button type="button" onClick={() => void handleSend()} disabled={!newMessage.trim() || sending} aria-label="إرسال الرسالة" className="grid h-10 w-10 shrink-0 place-items-center rounded bg-[var(--accent)] text-[var(--accent-foreground)] transition hover:brightness-110 disabled:opacity-35"><Send className="h-[17px] w-[17px]" /></button>
                 </div>
-                {messageError && <p role="alert" className="mt-2 text-xs text-[var(--error)]">{messageError}</p>}
+                {messageError && (!messageLoadFailed || messages.length > 0) && <p role="alert" className="mt-2 text-xs text-[var(--error)]">{messageError}</p>}
               </div>
             </>
           ) : (
@@ -873,20 +1035,6 @@ export default function ChatPage() {
           )}
         </section>
 
-        {activeUser && (
-          <aside className="hidden w-[220px] shrink-0 flex-col border-r border-white/[0.08] bg-[var(--surface)] xl:flex">
-            <div className="border-b border-white/[0.08] px-4 py-5">
-              <p className="font-mono text-[9px] text-white/35">{t('signalProfile')}</p>
-              <button type="button" onClick={() => navigate(`/profile/${activeUser.id}`)} className="mt-5 flex w-full flex-col items-center text-center"><span className="rounded-full border border-[var(--accent)]/20 p-1"><AnimatedAvatar src={activeUser.avatar_url} name={displayName(activeUser)} size="xl" /></span><span className="mt-3 max-w-full truncate text-sm font-bold text-white">{displayName(activeUser)}</span><span className="mt-1 max-w-full truncate text-[10px] text-white/40"><Handle username={activeUser.username} /></span></button>
-            </div>
-            <div className="px-4 py-5">
-              <p className="mb-3 text-[9px] font-bold text-white/40">الاتصال</p>
-              <div className="flex items-center gap-2 text-[10px] text-white/65"><span className="h-2 w-2 rounded-full bg-[var(--success)]" /> متاح للمحادثة</div>
-              <button type="button" onClick={() => void directCall.startCall()} disabled={!directCall.channelReady || directCall.status !== 'idle'} className="mt-4 flex w-full items-center justify-center gap-2 border border-[var(--accent)]/20 py-2.5 text-[10px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/[0.08] disabled:opacity-40"><Video className="h-3.5 w-3.5" /> بدء مكالمة فيديو</button>
-            </div>
-            <div className="mt-auto border-t border-white/[0.08] px-4 py-3 font-mono text-[8px] text-white/25">{t('privateConversation')}</div>
-          </aside>
-        )}
       </div>
 
       {activeUser && directCall.status !== 'idle' && (

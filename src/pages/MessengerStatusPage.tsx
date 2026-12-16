@@ -211,14 +211,12 @@ export default function MessengerStatusPage() {
 
   const deleteStory = async (story: StoryView) => {
     if (!user || story.owner_id !== user.id) return;
-    const { error: deleteError } = await supabase.from('messenger_stories').delete().eq('id', story.id);
+    const { error: deleteError } = await supabase.rpc('soft_delete_my_messenger_story', { p_story_id: story.id });
     if (deleteError) {
-      console.error('Messenger story could not be deleted:', deleteError);
+      console.error('Messenger story could not be moved to recovery trash:', deleteError);
       setError('تعذر حذف القصة.');
       return;
     }
-    const { error: mediaError } = await supabase.storage.from('messenger-stories').remove([story.media_path]);
-    if (mediaError) console.error('Deleted Messenger story media cleanup failed:', mediaError);
     setStories((previous) => previous.filter((item) => item.id !== story.id));
     setAudiences((previous) => {
       const next = new Map(previous);

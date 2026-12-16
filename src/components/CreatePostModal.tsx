@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -20,10 +20,59 @@ import SmartPostAssistant from '@/components/SmartPostAssistant';
 import { useModalScrollLock } from '@/hooks/useModalLayer';
 import { directionForLanguage, getStoredLanguage, translate } from '@/lib/i18n';
 import { appFeatures } from '@/lib/appFeatures';
+import { compressImage } from '@/utils/compressImage';
+import PhotoEditor from '@/components/PhotoEditor';
+import {
+  getFinalImageFiles,
+  getNextPhotoEditorIndex,
+  getPhotoEditorStageAfterCancel,
+  getPhotoEditorStageAfterApply,
+  type PhotoEditorReturnStage,
+} from '@/components/photoEditorWorkflow';
+import {
+  getPostMediaUploadErrorMessage,
+  MAX_POST_MEDIA_BYTES,
+  MediaFileValidationError,
+  preparePostMediaFile,
+  retryPostStorageUpload,
+  type PostMediaKind,
+} from '@/lib/postMediaUpload';
 
 type ContentType = 'none' | 'text' | 'image' | 'video' | 'audio';
 
 type VideoType = 'reel' | 'video';
+type ImageStage = 'select' | 'editing' | 'review' | 'caption';
+interface UploadedPostMedia {
+  path: string;
+  url: string;
+}
+
+function createMediaUploadId(): string {
+  return globalThis.crypto?.randomUUID?.()
+    ?? `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+async function prepareImageForPostUpload(file: File): Promise<File> {
+  const normalized = await preparePostMediaFile(file, 'image', { maxBytes: null });
+  if (normalized.size <= MAX_POST_MEDIA_BYTES) {
+    return preparePostMediaFile(normalized, 'image');
+  }
+
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(normalized.type)) {
+    throw new MediaFileValidationError('الصورة أكبر من حد التخزين، ولا يمكن ضغط هذه الصيغة بأمان داخل التطبيق.');
+  }
+
+  let compressed: File;
+  try {
+    compressed = await compressImage(normalized);
+  } catch {
+    throw new MediaFileValidationError('تعذر ضغط الصورة الكبيرة على هذا الجهاز. احتفظنا بالملف؛ اختر نسخة أصغر وحاول مجدداً.');
+  }
+  if (compressed.size >= normalized.size) {
+    throw new MediaFileValidationError('تعذر تقليل حجم الصورة بما يكفي. اختر نسخة أصغر وحاول مجدداً.');
+  }
+  return preparePostMediaFile(compressed, 'image');
+}
 
 interface CreatePostModalProps {
   isOpen: boolean;
@@ -99,10 +148,34 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const [previewUrls, setPreviewUrls] =
     useState<string[]>([]);
 
+  const [editedImageFiles, setEditedImageFiles] =
+    useState<Array<File | null>>([]);
+
+  const [imageStage, setImageStage] =
+    useState<ImageStage>('select');
+
+  const [editingImageIndex, setEditingImageIndex] =
+    useState<number | null>(null);
+
+  const [editorQueue, setEditorQueue] = useState(false);
+
+  const [editorReturnStage, setEditorReturnStage] =
+    useState<PhotoEditorReturnStage>('review');
+
   const [selectedBackground, setSelectedBackground] =
     useState('sunset');
 
   const [loading, setLoading] = useState(false);
+  const [fileError, setFileError] = useState('');
+  const [fileNotice, setFileNotice] = useState('');
+  const [uploadError, setUploadError] = useState('');
+  const [uploadStatus, setUploadStatus] = useState('');
+  const [mediaPreviewError, setMediaPreviewError] = useState('');
+  const [canRetryUpload, setCanRetryUpload] = useState(false);
+  const [needsDuplicateConfirmation, setNeedsDuplicateConfirmation] = useState(false);
+  const publishInFlightRef = useRef(false);
+  const uploadPathByFileRef = useRef(new WeakMap<File, string>());
+  const uploadedMediaByFileRef = useRef(new WeakMap<File, UploadedPostMedia>());
 
   const resetState = useCallback(() => {
     previewUrls.forEach((url) => {
@@ -114,9 +187,27 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     setContent('');
     setSelectedFiles([]);
     setPreviewUrls([]);
+    setEditedImageFiles([]);
+    setImageStage('select');
+    setEditingImageIndex(null);
+    setEditorQueue(false);
+    setEditorReturnStage('review');
     setSelectedBackground('sunset');
     setLoading(false);
+    setFileError('');
+    setFileNotice('');
+    setUploadError('');
+    setUploadStatus('');
+    setMediaPreviewError('');
+    setCanRetryUpload(false);
+    setNeedsDuplicateConfirmation(false);
   }, [previewUrls]);
+
+  const handlePhotoEditorCancel = useCallback(() => {
+    setImageStage(getPhotoEditorStageAfterCancel(editorQueue, editorReturnStage));
+    setEditingImageIndex(null);
+    setEditorQueue(false);
+  }, [editorQueue, editorReturnStage]);
 
   useEffect(() => {
     if (isOpen) return;
@@ -129,24 +220,48 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     setVideoType((current) => current === 'reel' ? current : 'reel');
     setContent((current) => current ? '' : current);
     setSelectedFiles((current) => current.length ? [] : current);
+    setEditedImageFiles((current) => current.length ? [] : current);
+    setImageStage((current) => current === 'select' ? current : 'select');
+    setEditingImageIndex((current) => current === null ? current : null);
+    setEditorQueue((current) => current ? false : current);
+    setEditorReturnStage((current) => current === 'review' ? current : 'review');
     setSelectedBackground((current) => current === 'sunset' ? current : 'sunset');
     setLoading((current) => current ? false : current);
+    setFileError((current) => current ? '' : current);
+    setFileNotice((current) => current ? '' : current);
+    setUploadError((current) => current ? '' : current);
+    setUploadStatus((current) => current ? '' : current);
+    setMediaPreviewError((current) => current ? '' : current);
+    setCanRetryUpload((current) => current ? false : current);
+    setNeedsDuplicateConfirmation((current) => current ? false : current);
   }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !loading) {
-        resetState();
-        onClose();
+      if (event.key !== 'Escape' || loading) return;
+      event.preventDefault();
+
+      if (imageStage === 'editing') {
+        handlePhotoEditorCancel();
+        return;
       }
+
+      const hasDraft = content.trim().length > 0 || selectedFiles.length > 0 || contentType !== 'none';
+      if (hasDraft && !window.confirm('هل تريد إغلاق إنشاء المنشور والتخلص من المسودة؟')) return;
+
+      resetState();
+      onClose();
     };
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [isOpen, loading, onClose, resetState]);
+  }, [content, contentType, handlePhotoEditorCancel, imageStage, isOpen, loading, onClose, resetState, selectedFiles]);
 
   function closeModal() {
     if (loading) return;
+
+    const hasDraft = content.trim().length > 0 || selectedFiles.length > 0 || contentType !== 'none';
+    if (hasDraft && !window.confirm('هل تريد إغلاق إنشاء المنشور والتخلص من المسودة؟')) return;
 
     resetState();
     onClose();
@@ -158,111 +273,179 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
     setSelectedFiles([]);
     setPreviewUrls([]);
+    setEditedImageFiles([]);
+    setImageStage('select');
+    setEditingImageIndex(null);
+    setEditorQueue(false);
+    setFileError('');
+    setFileNotice('');
+    setUploadError('');
+    setUploadStatus('');
+    setMediaPreviewError('');
+    setCanRetryUpload(false);
+    setNeedsDuplicateConfirmation(false);
 
     if (type === 'text') {
       setSelectedBackground('sunset');
     }
   }
 
-  function handleFilesChange(
+  async function handleFilesChange(
     event: React.ChangeEvent<HTMLInputElement>
   ) {
-    const files = Array.from(event.target.files || []);
+    const input = event.currentTarget;
+    const files = Array.from(input.files ?? []);
+    input.value = '';
+    if (files.length === 0 || loading) return;
 
-    if (files.length === 0) return;
+    const kind: PostMediaKind | null = contentType === 'image'
+      ? 'image'
+      : contentType === 'video'
+        ? 'video'
+        : contentType === 'audio'
+          ? 'audio'
+          : null;
+    if (!kind) return;
 
-    if (contentType === 'image') {
-      const imageFiles = files.filter((file) =>
-        file.type.startsWith('image/')
-      );
-
-      if (imageFiles.length === 0) return;
-
-      const urls = imageFiles.map((file) =>
-        URL.createObjectURL(file)
-      );
-
-      previewUrls.forEach((url) => URL.revokeObjectURL(url));
-      setSelectedFiles(imageFiles);
-      setPreviewUrls(urls);
+    const results = await Promise.all(files.map(async (file) => {
+      try {
+        const prepared = await preparePostMediaFile(file, kind, {
+          maxBytes: kind === 'image' ? null : MAX_POST_MEDIA_BYTES,
+        });
+        return { file: prepared, error: null };
+      } catch (error) {
+        return { file: null, error: getPostMediaUploadErrorMessage(error) };
+      }
+    }));
+    const validFiles = results.flatMap((result) => result.file ? [result.file] : []);
+    const invalidNames = results.flatMap((result, index) => result.error ? [files[index].name] : []);
+    const normalizedNames = results.flatMap((result, index) => (
+      result.file
+        && (result.file.name !== files[index].name || result.file.type !== files[index].type)
+        ? [files[index].name]
+        : []
+    ));
+    setFileNotice(
+      normalizedNames.length
+        ? `تم تحديد صيغة ${normalizedNames.length} ملف من محتواه. صُححت بيانات MIME/الامتداد فقط؛ لم يتم تحويل الملف.`
+        : '',
+    );
+    if (invalidNames.length > 0) {
+      const firstError = results.find((result) => result.error)?.error;
+      setFileError(`${firstError}${invalidNames.length > 1 ? ` (عدد الملفات المرفوضة: ${invalidNames.length})` : ` (${invalidNames[0]})`}`);
+    } else {
+      setFileError('');
     }
+    if (validFiles.length === 0) return;
 
-    if (contentType === 'video') {
-      const videoFile = files.find((file) =>
-        file.type.startsWith('video/')
-      );
+    setUploadError('');
+    setUploadStatus('');
+    setMediaPreviewError('');
+    setCanRetryUpload(false);
+    setNeedsDuplicateConfirmation(false);
+    const chosenFiles = kind === 'image' ? validFiles : validFiles.slice(0, 1);
+    const urls = chosenFiles.map((file) => URL.createObjectURL(file));
+    previewUrls.forEach((url) => URL.revokeObjectURL(url));
 
-      if (!videoFile) return;
+    setSelectedFiles(chosenFiles);
+    setPreviewUrls(urls);
 
-      const url = URL.createObjectURL(videoFile);
-
-      previewUrls.forEach((previewUrl) => URL.revokeObjectURL(previewUrl));
-      setSelectedFiles([videoFile]);
-      setPreviewUrls([url]);
+    if (kind === 'image') {
+      setEditedImageFiles(chosenFiles.map(() => null));
+      setImageStage('editing');
+      setEditingImageIndex(0);
+      setEditorQueue(true);
+      setEditorReturnStage('review');
+    } else {
+      setEditedImageFiles([]);
     }
-
-    if (contentType === 'audio') {
-      const audioFile = files.find((file) => file.type.startsWith('audio/'));
-      if (!audioFile) return;
-
-      previewUrls.forEach((url) => URL.revokeObjectURL(url));
-      setSelectedFiles([audioFile]);
-      setPreviewUrls([URL.createObjectURL(audioFile)]);
-    }
-
-    event.target.value = '';
   }
 
   function removeImage(index: number) {
+    const previewUrl = previewUrls[index];
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+
     setSelectedFiles((prev) =>
       prev.filter((_, i) => i !== index)
     );
 
-    setPreviewUrls((prev) => {
-      const url = prev[index];
+    setEditedImageFiles((prev) => prev.filter((_, i) => i !== index));
+    setPreviewUrls((prev) => prev.filter((_, i) => i !== index));
+    if (selectedFiles.length <= 1) setImageStage('select');
+  }
 
-      if (url) {
-        URL.revokeObjectURL(url);
-      }
+  function handlePhotoEditorApply(file: File) {
+    if (editingImageIndex === null) return;
+    const index = editingImageIndex;
+    const nextPreviewUrl = URL.createObjectURL(file);
+    const previousPreviewUrl = previewUrls[index];
+    if (previousPreviewUrl) URL.revokeObjectURL(previousPreviewUrl);
 
-      return prev.filter((_, i) => i !== index);
-    });
+    setEditedImageFiles((current) => current.map((item, currentIndex) => currentIndex === index ? file : item));
+    setPreviewUrls((current) => current.map((url, currentIndex) => currentIndex === index ? nextPreviewUrl : url));
+
+    const nextIndex = getNextPhotoEditorIndex(index, selectedFiles.length, editorQueue);
+    if (nextIndex !== null) {
+      setEditingImageIndex(nextIndex);
+      return;
+    }
+
+    setEditingImageIndex(null);
+    setImageStage(getPhotoEditorStageAfterApply(editorQueue, editorReturnStage));
+    setEditorQueue(false);
+  }
+
+  function openPhotoEditor(index: number, returnStage: PhotoEditorReturnStage) {
+    setEditorQueue(false);
+    setEditorReturnStage(returnStage);
+    setEditingImageIndex(index);
+    setImageStage('editing');
+  }
+
+  function handleImageBack() {
+    if (imageStage === 'caption') {
+      setImageStage('review');
+      return;
+    }
+    if (imageStage === 'review') {
+      setImageStage('select');
+      return;
+    }
+    handleSelectType('none');
   }
 
   async function uploadFile(
     file: File,
-    userId: string
-  ): Promise<string> {
-    const extension =
-      file.name.split('.').pop()?.toLowerCase() || 'bin';
+    userId: string,
+    onRetry: () => void,
+  ): Promise<UploadedPostMedia> {
+    const cachedMedia = uploadedMediaByFileRef.current.get(file);
+    if (cachedMedia) return cachedMedia;
 
-    const fileName =
-      `${Date.now()}_${Math.random()
-        .toString(36)
-        .substring(2, 10)}.${extension}`;
-
-    const filePath =
-      `${userId}/${fileName}`;
-
-    const { error } = await supabase.storage
-      .from('posts')
-      .upload(filePath, file, {
-        cacheControl: '3600',
-        upsert: false,
-      });
-
-    if (error) {
-      throw new Error(
-        `خطأ أثناء رفع الملف: ${error.message}`
-      );
+    let filePath = uploadPathByFileRef.current.get(file);
+    if (!filePath) {
+      const extension = file.name.split('.').pop()?.toLowerCase() || 'bin';
+      filePath = `${userId}/${createMediaUploadId()}.${extension}`;
+      uploadPathByFileRef.current.set(file, filePath);
     }
 
-    const { data } =
-      supabase.storage
-        .from('posts')
-        .getPublicUrl(filePath);
+    const uploaded = await retryPostStorageUpload(async () => {
+      const { data, error } = await supabase.storage.from('posts').upload(filePath, file, {
+        cacheControl: '3600',
+        contentType: file.type,
+        upsert: true,
+      });
+      if (error) throw error;
+      if (!data || data.path !== filePath) {
+        throw new Error('Storage returned an unexpected uploaded file path.');
+      }
 
-    return data.publicUrl;
+      const { data: publicUrl } = supabase.storage.from('posts').getPublicUrl(filePath);
+      if (!publicUrl.publicUrl) throw new Error('Storage did not return a media URL.');
+      return { path: filePath, url: publicUrl.publicUrl };
+    }, onRetry);
+    uploadedMediaByFileRef.current.set(file, uploaded);
+    return uploaded;
   }
 
   async function handlePublish() {
@@ -302,17 +485,44 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       return;
     }
 
+    if (publishInFlightRef.current) return;
+    publishInFlightRef.current = true;
     setLoading(true);
+    setFileError('');
+    setUploadError('');
+    setCanRetryUpload(false);
+    setNeedsDuplicateConfirmation(false);
+    setUploadStatus('جارٍ التحقق من الملفات...');
 
+    let publishStage: 'validating' | 'uploading' | 'saving' = 'validating';
     try {
+      let publishImages: File[] = [];
+      let publishSingleFile: File | null = null;
+      try {
+        if (contentType === 'image') {
+          publishImages = await Promise.all(
+            getFinalImageFiles(selectedFiles, editedImageFiles)
+              .map(prepareImageForPostUpload),
+          );
+        } else if (contentType === 'video') {
+          publishSingleFile = await preparePostMediaFile(selectedFiles[0], 'video');
+        } else if (contentType === 'audio') {
+          publishSingleFile = await preparePostMediaFile(selectedFiles[0], 'audio');
+        }
+      } catch (error) {
+        setFileError(getPostMediaUploadErrorMessage(error));
+        setUploadStatus('');
+        return;
+      }
+
+      setFileError('');
       const imageUrls: string[] = [];
       let videoUrl: string | null = null;
       let audioUrl: string | null = null;
 
-      /*
-       * TEXT POST
-       */
       if (contentType === 'text') {
+        publishStage = 'saving';
+        setUploadStatus('جارٍ حفظ المنشور...');
         const { error } = await supabase
           .from('posts')
           .insert({
@@ -333,22 +543,20 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
         }
       }
 
-      /*
-       * IMAGE POST
-       */
       if (contentType === 'image') {
-        for (const file of selectedFiles) {
-          const url = await uploadFile(
-            file,
-            user.id
-          );
-
-          imageUrls.push(url);
+        publishStage = 'uploading';
+        for (const [index, file] of publishImages.entries()) {
+          setUploadStatus(`جارٍ رفع الصورة ${index + 1} من ${publishImages.length}...`);
+          const uploaded = await uploadFile(file, user.id, () => {
+            setUploadStatus(`انقطع رفع الصورة ${index + 1}؛ جارٍ إعادة المحاولة...`);
+          });
+          imageUrls.push(uploaded.url);
         }
 
-        const firstImage =
-          imageUrls[0] || null;
+        const firstImage = imageUrls[0] || null;
 
+        publishStage = 'saving';
+        setUploadStatus('تم رفع الصور. جارٍ حفظ المنشور...');
         const { error } = await supabase
           .from('posts')
           .insert({
@@ -369,20 +577,22 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
         }
       }
 
-      /*
-       * VIDEO / REEL
-       */
       if (contentType === 'video') {
-        videoUrl = await uploadFile(
-          selectedFiles[0],
-          user.id
-        );
+        publishStage = 'uploading';
+        setUploadStatus('جارٍ رفع الفيديو...');
+        if (!publishSingleFile) throw new Error('لم يتم تحديد ملف الفيديو.');
+        const uploaded = await uploadFile(publishSingleFile, user.id, () => {
+          setUploadStatus('انقطع رفع الفيديو؛ جارٍ إعادة المحاولة...');
+        });
+        videoUrl = uploaded.url;
 
         const type =
           videoType === 'reel'
             ? 'reel'
             : 'video';
 
+        publishStage = 'saving';
+        setUploadStatus('تم رفع الفيديو. جارٍ حفظ المنشور...');
         const { error } = await supabase
           .from('posts')
           .insert({
@@ -404,7 +614,16 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       }
 
       if (contentType === 'audio') {
-        audioUrl = await uploadFile(selectedFiles[0], user.id);
+        publishStage = 'uploading';
+        setUploadStatus('جارٍ رفع الملف الصوتي...');
+        if (!publishSingleFile) throw new Error('لم يتم تحديد الملف الصوتي.');
+        const uploaded = await uploadFile(publishSingleFile, user.id, () => {
+          setUploadStatus('انقطع رفع الملف الصوتي؛ جارٍ إعادة المحاولة...');
+        });
+        audioUrl = uploaded.url;
+
+        publishStage = 'saving';
+        setUploadStatus('تم رفع الملف الصوتي. جارٍ حفظ المنشور...');
         const { error } = await supabase
           .from('posts')
           .insert({
@@ -428,16 +647,34 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       onClose();
     } catch (error) {
       console.error('Create content error:', error);
-
-      const message =
-        error instanceof Error
-          ? error.message
-          : 'وقع خطأ غير معروف أثناء النشر';
-
-      alert(message);
+      if (publishStage === 'uploading') {
+        setUploadError(getPostMediaUploadErrorMessage(error));
+        setCanRetryUpload(true);
+      } else {
+        const detail = error instanceof Error ? error.message : 'خطأ غير معروف';
+        setNeedsDuplicateConfirmation(publishStage === 'saving');
+        setUploadError(
+          publishStage === 'saving'
+            ? `تعذر تأكيد حفظ المنشور: ${detail}. بقيت الملفات المختارة محفوظة؛ تحقق من الموجز قبل إعادة المحاولة.`
+            : detail,
+        );
+      }
     } finally {
+      publishInFlightRef.current = false;
       setLoading(false);
+      setUploadStatus('');
     }
+  }
+
+  function requestPublish() {
+    if (
+      needsDuplicateConfirmation
+      && !window.confirm('قد يكون المنشور السابق قد حُفظ بالفعل. تحقق من الموجز أولاً؛ هل تريد المحاولة مرة أخرى؟')
+    ) {
+      return;
+    }
+    setNeedsDuplicateConfirmation(false);
+    void handlePublish();
   }
 
   if (!isOpen) return null;
@@ -469,9 +706,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               {contentType !== 'none' && (
                 <button
                   type="button"
-                  onClick={() =>
-                    setContentType('none')
-                  }
+                  onClick={() => contentType === 'image' ? handleImageBack() : handleSelectType('none')}
                   disabled={loading}
                   className="
                     w-9 h-9
@@ -524,7 +759,28 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom)]">
+        <div
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom)]"
+        >
+        {(fileError || fileNotice || uploadError || uploadStatus || mediaPreviewError) && (
+          <div className="space-y-2 px-5 pt-4" aria-live="polite">
+            {fileError && <p role="alert" className="rounded-xl border border-rose-400/25 bg-rose-950/40 px-3 py-2 text-sm text-rose-200">{fileError}</p>}
+            {fileNotice && <p role="status" className="rounded-xl border border-white/10 bg-neutral-900 px-3 py-2 text-sm text-white/75">{fileNotice}</p>}
+            {mediaPreviewError && <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-950/30 px-3 py-2 text-sm text-amber-100">{mediaPreviewError}</p>}
+            {uploadError && (
+              <div role="alert" className="rounded-xl border border-rose-400/25 bg-rose-950/40 px-3 py-3 text-sm text-rose-200">
+                <p>{uploadError}</p>
+                {canRetryUpload && (
+                  <button type="button" onClick={requestPublish} disabled={loading} className="mt-2 rounded-lg bg-white/10 px-3 py-2 font-semibold text-white hover:bg-white/15 disabled:opacity-50">
+                    إعادة محاولة الرفع
+                  </button>
+                )}
+              </div>
+            )}
+            {uploadStatus && loading && <p role="status" className="rounded-xl border border-white/10 bg-neutral-900 px-3 py-2 text-sm text-white/75">{uploadStatus}</p>}
+          </div>
+        )}
+        <div inert={loading} aria-busy={loading}>
         {/* TYPE SELECTOR */}
         {contentType === 'none' && (
           <div className="p-5">
@@ -765,7 +1021,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
             <button
               type="button"
-              onClick={handlePublish}
+              onClick={requestPublish}
               disabled={loading}
               className="
                 w-full
@@ -801,163 +1057,100 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
         {/* IMAGE POST */}
         {contentType === 'image' && (
           <div className="p-5 space-y-5">
-
-            <textarea
-              value={content}
-              onChange={(event) =>
-                setContent(event.target.value)
-              }
-              placeholder="أضف وصفاً للصور..."
-              className="
-                w-full
-                min-h-[100px]
-                bg-neutral-900
-                border border-white/10
-                rounded-2xl
-                p-4
-                text-sm
-                resize-none
-                focus:outline-none
-                focus:border-[var(--accent)]/50
-              "
-            />
-
-            {/* IMAGE PREVIEWS */}
-            {previewUrls.length > 0 && (
-              <div className="
-                grid
-                grid-cols-2
-                gap-3
-              ">
-                {previewUrls.map(
-                  (url, index) => (
-                    <div
-                      key={url}
-                      className="
-                        relative
-                        aspect-square
-                        rounded-2xl
-                        overflow-hidden
-                        bg-neutral-900
-                        border border-white/10
-                      "
-                    >
-                      <img
-                        src={url}
-                        alt={`صورة ${index + 1}`}
-                        className="
-                          w-full h-full
-                          object-cover
-                        "
-                      />
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          removeImage(index)
-                        }
-                        className="
-                          absolute
-                          top-2 right-2
-                          w-8 h-8
-                          rounded-full
-                          bg-black/70
-                          flex items-center justify-center
-                        "
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-
-                      <div className="
-                        absolute
-                        bottom-2 left-2
-                        px-2 py-1
-                        rounded-lg
-                        bg-black/60
-                        text-[10px]
-                      ">
-                        {index + 1}
-                      </div>
-                    </div>
-                  )
+            {imageStage === 'select' && (
+              <>
+                <p className="text-sm text-white/65">اختار صورة واحدة أو عدة صور. سيتم تحرير كل صورة على حدة.</p>
+                <label className="flex min-h-[150px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-white/20 bg-neutral-900 transition hover:border-[var(--accent)]/50">
+                  <Plus className="mb-2 h-8 w-8 text-[var(--accent)]" />
+                  <span className="text-sm font-semibold">{selectedFiles.length ? 'تغيير الصور' : 'اختيار الصور'}</span>
+                  <span className="mt-1 text-[11px] text-neutral-500">يمكنك اختيار أكثر من صورة</span>
+                  <input type="file" accept="image/*,.heic,.heif" multiple onChange={handleFilesChange} className="hidden" />
+                </label>
+                {selectedFiles.length > 0 && (
+                  <>
+                    <p className="text-xs text-white/55">تم اختيار {selectedFiles.length} صورة.</p>
+                    <button type="button" onClick={() => { setImageStage('editing'); setEditingImageIndex(0); setEditorQueue(true); }} className="w-full rounded-2xl bg-amber-500 py-3.5 font-bold text-zinc-950 hover:bg-amber-400">
+                      متابعة تحرير الصور
+                    </button>
+                  </>
                 )}
+              </>
+            )}
+
+            {imageStage === 'editing' && (
+              <div className="grid min-h-40 place-items-center text-center text-sm text-white/60">
+                <div><ImageIcon className="mx-auto mb-2 h-8 w-8 text-amber-300" />محرر الصورة مفتوح</div>
               </div>
             )}
 
-            {/* ADD IMAGES */}
-            <label className="
-              flex
-              flex-col
-              items-center
-              justify-center
-              min-h-[120px]
-              rounded-2xl
-              border
-              border-dashed
-              border-white/20
-              bg-neutral-900
-              cursor-pointer
-              hover:border-[var(--accent)]/50
-              transition
-            ">
-              <Plus className="
-                w-8 h-8
-                text-[var(--accent)]
-                mb-2
-              " />
+            {imageStage === 'review' && (
+              <>
+                <div>
+                  <h3 className="text-base font-bold">معاينة الصور النهائية</h3>
+                  <p className="mt-1 text-xs text-white/50">راجع كل صورة قبل الانتقال إلى الوصف والنشر.</p>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  {previewUrls.map((url, index) => (
+                    <div key={`${url}-${index}`} className="relative overflow-hidden rounded-2xl border border-white/10 bg-neutral-900">
+                      <img
+                        src={url}
+                        alt={`معاينة الصورة ${index + 1}`}
+                        onError={() => setMediaPreviewError(`تعذرت معاينة الصورة ${index + 1} بهذا الجهاز. قد لا يدعم WebView صيغة HEIC/HEIF؛ الملف الأصلي محفوظ ويمكن نشره دون تحويل.`)}
+                        className="aspect-square w-full object-contain"
+                      />
+                      <span className="absolute bottom-2 left-2 rounded-lg bg-black/75 px-2 py-1 text-[10px]">{index + 1}/{selectedFiles.length}</span>
+                      <div className="absolute right-2 top-2 flex gap-1">
+                        <button type="button" onClick={() => openPhotoEditor(index, 'review')} aria-label={`تعديل الصورة ${index + 1}`} className="grid h-9 w-9 place-items-center rounded-full bg-black/75 text-white hover:bg-black">
+                          <ImageIcon className="h-4 w-4" />
+                        </button>
+                        <button type="button" onClick={() => removeImage(index)} aria-label={`حذف الصورة ${index + 1}`} className="grid h-9 w-9 place-items-center rounded-full bg-black/75 text-white hover:bg-rose-900">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <button type="button" onClick={() => setImageStage('caption')} disabled={!selectedFiles.length} className="w-full rounded-2xl bg-amber-500 py-3.5 font-bold text-zinc-950 hover:bg-amber-400 disabled:opacity-50">
+                  التالي: إضافة الوصف
+                </button>
+              </>
+            )}
 
-              <span className="text-sm font-semibold">
-                إضافة صور
-              </span>
-
-              <span className="
-                text-[11px]
-                text-neutral-500
-                mt-1
-              ">
-                يمكنك اختيار أكثر من صورة
-              </span>
-
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                onChange={handleFilesChange}
-                className="hidden"
-              />
-            </label>
-
-            <button
-              type="button"
-              onClick={handlePublish}
-              disabled={loading}
-              className="
-                w-full
-                py-3.5
-                rounded-2xl
-                bg-gradient-to-r
-                from-[var(--accent)]
-                via-[var(--accent)]
-                to-[var(--accent)]
-                font-bold
-                flex
-                items-center
-                justify-center
-                gap-2
-                disabled:opacity-50
-              "
-            >
-              {loading ? (
-                <Loader2 className="
-                  w-5 h-5
-                  animate-spin
-                " />
-              ) : (
-                <Send className="w-5 h-5" />
-              )}
-
-              نشر الصور
-            </button>
+            {imageStage === 'caption' && (
+              <>
+                <textarea
+                  value={content}
+                  onChange={(event) => setContent(event.target.value)}
+                  placeholder="أضف وصفاً للصور..."
+                  className="min-h-[100px] w-full resize-none rounded-2xl border border-white/10 bg-neutral-900 p-4 text-sm focus:border-[var(--accent)]/50 focus:outline-none"
+                />
+                <div className="grid grid-cols-3 gap-2">
+                  {previewUrls.map((url, index) => (
+                    <button key={`${url}-${index}`} type="button" onClick={() => openPhotoEditor(index, 'caption')} className="relative overflow-hidden rounded-xl border border-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400" aria-label={`تعديل الصورة ${index + 1}`}>
+                      <img
+                        src={url}
+                        alt={`الصورة ${index + 1}`}
+                        onError={() => setMediaPreviewError(`تعذرت معاينة الصورة ${index + 1} بهذا الجهاز. قد لا يدعم WebView صيغة HEIC/HEIF؛ الملف الأصلي محفوظ ويمكن نشره دون تحويل.`)}
+                        className="aspect-square w-full object-cover"
+                      />
+                      <span className="absolute inset-x-0 bottom-0 bg-black/70 py-1 text-[10px]">تعديل {index + 1}</span>
+                    </button>
+                  ))}
+                </div>
+                <button type="button" onClick={() => setImageStage('review')} className="w-full rounded-xl border border-white/10 py-3 text-sm text-white/75 hover:bg-white/[0.05]">
+                  الرجوع إلى معاينة الصور
+                </button>
+                <button
+                  type="button"
+                  onClick={requestPublish}
+                  disabled={loading || selectedFiles.length === 0}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[var(--accent)] via-[var(--accent)] to-[var(--accent)] py-3.5 font-bold text-white disabled:opacity-50"
+                >
+                  {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
+                  نشر الصور
+                </button>
+              </>
+            )}
 
           </div>
         )}
@@ -1085,6 +1278,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                 <video
                   src={previewUrls[0]}
                   controls
+                  onError={() => setMediaPreviewError('تعذرت معاينة هذا الفيديو على الجهاز. قد لا يدعم Android WebView الترميز الداخلي؛ لم نغيّر الملف. إذا لم يعمل بعد النشر، جرّب MP4 بترميز H.264.')}
                   className="
                     w-full
                     max-h-[420px]
@@ -1132,7 +1326,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
               <input
                 type="file"
-                accept="video/*"
+                accept="video/*,.mov,.mp4,.3gp,.webm,.mkv"
                 onChange={handleFilesChange}
                 className="hidden"
               />
@@ -1140,7 +1334,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
             <button
               type="button"
-              onClick={handlePublish}
+              onClick={requestPublish}
               disabled={loading}
               className="
                 w-full
@@ -1187,7 +1381,12 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
             {previewUrls[0] && (
               <div className="rounded-2xl border border-[var(--accent)]/20 bg-neutral-900 p-4">
-                <audio src={previewUrls[0]} controls className="w-full" />
+                <audio
+                  src={previewUrls[0]}
+                  controls
+                  onError={() => setMediaPreviewError('تعذرت معاينة هذا الملف الصوتي على الجهاز. لم نغيّر الملف؛ اختر صيغة يدعمها المتصفح إذا لم يعمل بعد النشر.')}
+                  className="w-full"
+                />
                 <p className="mt-2 truncate text-xs text-white/50">{selectedFiles[0]?.name}</p>
               </div>
             )}
@@ -1196,12 +1395,12 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               <Music2 className="mb-2 h-8 w-8 text-[var(--accent)]" />
               <span className="text-sm font-semibold">{selectedFiles.length ? 'تغيير الملف الصوتي' : 'اختيار ملف صوتي'}</span>
               <span className="mt-1 text-[11px] text-neutral-500">MP3 أو WAV أو أي صيغة صوت يدعمها المتصفح</span>
-              <input type="file" accept="audio/*" onChange={handleFilesChange} className="hidden" />
+              <input type="file" accept="audio/*,.m4a,.mp3,.wav,.ogg,.aac,.webm" onChange={handleFilesChange} className="hidden" />
             </label>
 
             <button
               type="button"
-              onClick={handlePublish}
+              onClick={requestPublish}
               disabled={loading || selectedFiles.length !== 1}
               className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[var(--accent)] to-[var(--accent)] py-3.5 font-bold text-white transition disabled:opacity-50"
             >
@@ -1212,7 +1411,18 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
         )}
 
         </div>
+        </div>
       </div>
+      {contentType === 'image' && editingImageIndex !== null && selectedFiles[editingImageIndex] && (
+        <PhotoEditor
+          key={`${editingImageIndex}-${selectedFiles[editingImageIndex].lastModified}-${selectedFiles[editingImageIndex].name}`}
+          file={editedImageFiles[editingImageIndex] ?? selectedFiles[editingImageIndex]}
+          imageIndex={editingImageIndex}
+          imageCount={selectedFiles.length}
+          onApply={handlePhotoEditorApply}
+          onCancel={handlePhotoEditorCancel}
+        />
+      )}
     </div>,
     document.body
   );

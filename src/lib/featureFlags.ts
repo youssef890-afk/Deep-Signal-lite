@@ -3,7 +3,6 @@ export interface AppFeatureFlags {
   lite: boolean;
   voiceRooms: boolean;
   jokalAI: boolean;
-  avatarStudio: boolean;
   creatorTools: boolean;
   productivityTools: boolean;
   gameCreationStudio: boolean;
@@ -12,12 +11,11 @@ export interface AppFeatureFlags {
   liteSettings: boolean;
 }
 
-type FeatureRoute = 'games' | 'jokalAI' | 'avatarStudio';
+type FeatureRoute = 'games' | 'jokalAI';
 
 const featureRoutes: Record<FeatureRoute, readonly string[]> = {
   games: ['/games'],
   jokalAI: ['/jokal'],
-  avatarStudio: ['/avatar-studio'],
 };
 
 export function getAppFeatureFlags(flavor: string | undefined): AppFeatureFlags {
@@ -27,7 +25,6 @@ export function getAppFeatureFlags(flavor: string | undefined): AppFeatureFlags 
       lite: true,
       voiceRooms: true,
       jokalAI: true,
-      avatarStudio: false,
       creatorTools: false,
       productivityTools: false,
       gameCreationStudio: false,
@@ -43,7 +40,6 @@ export function getAppFeatureFlags(flavor: string | undefined): AppFeatureFlags 
       lite: false,
       voiceRooms: true,
       jokalAI: true,
-      avatarStudio: true,
       creatorTools: true,
       productivityTools: false,
       gameCreationStudio: false,

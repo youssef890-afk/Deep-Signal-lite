@@ -8,6 +8,7 @@ import {
 import ThemeSelector from '@/components/ThemeSelector';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
+import Avatar from '@/components/Avatar';
 import { useNavigate } from 'react-router-dom';
 import { useModalScrollLock } from '@/hooks/useModalLayer';
 import { directionForLanguage, getStoredLanguage, translate } from '@/lib/i18n';
@@ -401,7 +402,7 @@ export default function SettingsPanel({ open, onClose }: Props) {
                       <p className="py-8 text-center text-sm text-white/45">ما كاين حتى مستخدم فالقائمة.</p>
                     ) : blockedUsers.map((blockedUser) => (
                       <div key={blockedUser.id} className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-white/[0.03] p-3">
-                        {blockedUser.avatar_url ? <img src={blockedUser.avatar_url} alt="" className="h-10 w-10 rounded-full object-cover" /> : <div className="grid h-10 w-10 place-items-center rounded-full bg-white/10 text-sm font-semibold text-white">{blockedUser.username.charAt(0).toUpperCase()}</div>}
+                        <Avatar src={blockedUser.avatar_url} name={blockedUser.username} size={40} />
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-semibold text-white">{blockedUser.full_name || blockedUser.username}</p>
                           <p className="truncate text-xs text-white/45"><Handle username={blockedUser.username} /></p>

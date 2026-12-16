@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
+import Avatar from '@/components/Avatar';
 import { useLiveRoomAudio } from '@/hooks/useLiveRoomAudio';
 import { useHostHeartbeat } from '@/hooks/useRoomPresence';
 import { useOnlineUsers } from '@/hooks/useOnlinePresence';
@@ -478,17 +479,7 @@ export default function RoomDetailPage() {
                     <div
                 className="relative flex items-center justify-center w-22 h-22 sm:w-24 sm:h-24 rounded-full bg-white/10 overflow-hidden ring-2 ring-white/10 transition-transform duration-200 hover:scale-105"
               >
-                      {member.profiles?.avatar_url ? (
-                        <img
-                          src={member.profiles.avatar_url}
-                          alt={member.profiles.username ?? ''}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <span className="text-2xl font-bold text-white/60">
-                          {member.profiles?.username?.charAt(0)?.toUpperCase() || 'U'}
-                        </span>
-                      )}
+                      <Avatar src={member.profiles?.avatar_url} name={member.profiles?.username} size={96} />
                       {onlineIds.includes(member.user_id) && (
                         <span aria-label="متصل الآن" className="absolute bottom-1 start-1 h-3.5 w-3.5 rounded-full border-2 border-[var(--bg)] bg-[var(--accent)]" />
                       )}

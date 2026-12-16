@@ -9,6 +9,36 @@ import { readSupabaseConfig } from './supabaseConfig';
  */
 const config = readSupabaseConfig();
 const AUTH_PERSISTENCE_KEY = 'ds-auth-persistence';
+const SUPABASE_QUERY_TIMEOUT_MS = 15_000;
+const SUPABASE_STORAGE_UPLOAD_TIMEOUT_MS = 120_000;
+
+const fetchWithQueryTimeout: typeof fetch = (input, init) => {
+  const url = input instanceof Request ? input.url : String(input);
+  const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+  const isStorageUpload = url.includes('/storage/v1/object/')
+    && (method === 'POST' || method === 'PUT');
+  const isTimedSupabaseRequest = url.includes('/rest/v1/')
+    || url.includes('/auth/v1/')
+    || isStorageUpload;
+  if (!isTimedSupabaseRequest) {
+    return fetch(input, init);
+  }
+
+  const controller = new AbortController();
+  const requestSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  const abortRequest = () => controller.abort();
+  if (requestSignal?.aborted) abortRequest();
+  else requestSignal?.addEventListener('abort', abortRequest, { once: true });
+
+  const timeoutId = window.setTimeout(
+    abortRequest,
+    isStorageUpload ? SUPABASE_STORAGE_UPLOAD_TIMEOUT_MS : SUPABASE_QUERY_TIMEOUT_MS,
+  );
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => {
+    window.clearTimeout(timeoutId);
+    requestSignal?.removeEventListener('abort', abortRequest);
+  });
+};
 
 function persistenceMode() {
   return window.sessionStorage.getItem(AUTH_PERSISTENCE_KEY) ?? 'local';
@@ -46,6 +76,7 @@ if (!config.ready) {
 }
 
 export const supabase = createClient(config.url, config.anonKey, {
+  global: { fetch: fetchWithQueryTimeout },
   auth: {
     persistSession: true,
     storage: authStorage,

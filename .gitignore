@@ -6,8 +6,8 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
+node_modules/
+dist/
 dist-ssr
 *.local
 
@@ -25,6 +25,7 @@ dist-ssr
 # or `.env.staging` cannot be committed by accident. `.env.example` is the only
 # exception and must never contain real values.
 .env
+.env.local
 .env.*
 !.env.example
 
@@ -54,4 +55,5 @@ voice-samples/
 *.p12
 *.pfx
 android/application.backup
+android/app/google-services.json
 supabase/.temp/

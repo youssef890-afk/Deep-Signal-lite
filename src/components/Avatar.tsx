@@ -1,4 +1,5 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
+import { useSignedMediaUrl } from '@/lib/storageMedia';
 
 interface AvatarProps {
   src?: string | null;
@@ -26,6 +27,7 @@ export default function Avatar({
   const [imageFailed, setImageFailed] = useState(false);
   const displayName = name?.trim() || 'مستخدم';
   const imageSrc = src?.trim() || null;
+  const media = useSignedMediaUrl(imageSrc);
   let colorSeed = 0;
   for (const character of displayName) colorSeed = (colorSeed * 31 + character.charCodeAt(0)) >>> 0;
   const fallbackColor = `hsl(${colorSeed % 360} 44% 34%)`;
@@ -36,7 +38,7 @@ export default function Avatar({
     }
   };
 
-  useEffect(() => setImageFailed(false), [imageSrc]);
+  useEffect(() => setImageFailed(false), [media.url]);
 
   return (
     <div
@@ -52,9 +54,9 @@ export default function Avatar({
         <span className="flex h-full w-full items-center justify-center bg-[var(--surface-2)] text-[0.7em]">
           {emoji}
         </span>
-      ) : imageSrc && !imageFailed ? (
+      ) : media.url && !imageFailed ? (
         <img
-          src={imageSrc}
+          src={media.url}
           alt={displayName}
           loading="lazy"
           decoding="async"

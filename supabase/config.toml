@@ -1,0 +1,2 @@
+[functions.purge-expired-retention]
+verify_jwt = false

@@ -1,12 +1,13 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AudioLines, Bookmark, Globe2, Heart, Image as ImageIcon, MessageCircle, MoreHorizontal, Play, Send, Video, X } from 'lucide-react';
+import { AudioLines, Bookmark, Globe2, Heart, Image as ImageIcon, MessageCircle, MoreHorizontal, Play, Send, Trash2, Video, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useModalScrollLock } from '@/hooks/useModalLayer';
 import { directionForLanguage, getStoredLanguage, translate } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import Avatar from '@/components/Avatar';
 import SafetyActions from '@/components/SafetyActions';
+import { useSignedMediaUrl } from '@/lib/storageMedia';
 
 export interface PostComment {
   id: string;
@@ -60,6 +61,8 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
   const [interactionNotice, setInteractionNotice] = useState('');
   const [mediaLoaded, setMediaLoaded] = useState(false);
   const [mediaError, setMediaError] = useState(false);
+  const [videoDuration, setVideoDuration] = useState('');
+  const media = useSignedMediaUrl(post.url);
   const hasVideo = post.type === 'video';
   const hasAudio = post.type === 'audio';
   const hasImage = post.type === 'image';
@@ -78,7 +81,14 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
   useEffect(() => {
     setMediaLoaded(false);
     setMediaError(false);
+    setVideoDuration('');
   }, [post.url]);
+
+  useEffect(() => {
+    if (!media.error) return;
+    setMediaLoaded(true);
+    setMediaError(true);
+  }, [media.error]);
 
   useEffect(() => {
     if (!lightboxOpen) return undefined;
@@ -153,6 +163,19 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
       console.error('Post link could not be copied:', error);
       setInteractionError('تعذر نسخ الرابط. حاول مرة أخرى.');
     }
+  };
+
+  const deletePost = async () => {
+    if (!currentUserId || currentUserId !== post.userId) return;
+    setMenuOpen(false);
+    setInteractionError('');
+    const { error } = await supabase.rpc('soft_delete_my_post', { p_post_id: post.id });
+    if (error) {
+      console.error('Post could not be moved to recovery trash:', error);
+      setInteractionError('تعذر حذف المنشور. حاول مرة أخرى.');
+      return;
+    }
+    onEngagementChanged();
   };
 
   const toggleLike = async () => {
@@ -268,19 +291,20 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
       : relativeTime.format(-Math.floor(minutesAgo / 1440), 'day');
 
   return (
-    <article id={`post-${post.id}`} className="overflow-hidden rounded-3xl border border-violet-300/[0.10] bg-[linear-gradient(155deg,rgba(18,16,27,.98),rgba(12,12,18,.98))] shadow-[0_16px_48px_rgba(0,0,0,0.24)] transition duration-200 hover:border-violet-300/20 hover:shadow-[0_22px_60px_rgba(0,0,0,0.3)]" dir="rtl">
+    <article id={`post-${post.id}`} className="overflow-hidden rounded-3xl border border-gold-500/20 bg-black/40 shadow-[0_16px_48px_rgba(0,0,0,0.24)] transition duration-200 hover:border-gold-400/35 hover:shadow-[0_22px_60px_rgba(0,0,0,0.3)]" dir="rtl">
       <header className="flex min-h-[72px] items-center gap-3 px-4 py-3">
-        <button type="button" onClick={() => navigate(`/profile/${post.userId}`)} aria-label={`عرض الملف الشخصي ${post.author}`} className="shrink-0 rounded-full transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">
+        <button type="button" onClick={() => navigate(`/profile/${post.userId}`)} aria-label={`عرض الملف الشخصي ${post.author}`} className="shrink-0 rounded-full transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400">
           <Avatar src={post.avatar} name={post.author} size={44} />
         </button>
         <div className="min-w-0 flex-1">
-          <button type="button" onClick={() => navigate(`/profile/${post.userId}`)} className="block max-w-full truncate text-right text-sm font-bold text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">{post.author}</button>
+          <button type="button" onClick={() => navigate(`/profile/${post.userId}`)} className="block max-w-full truncate text-right text-sm font-bold text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400">{post.author}</button>
           <div className="mt-1 flex items-center gap-2"><time dateTime={post.createdAt} className="text-[11px] text-[var(--text)]/50">{postedAt}</time><span className="h-1 w-1 rounded-full bg-white/25" /><span className="inline-flex items-center gap-1 text-[10px] text-[var(--text)]/45"><Globe2 className="h-3 w-3" /> عام</span></div>
         </div>
         <div className="relative">
           <button type="button" aria-label="خيارات المنشور" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)} className="rounded-xl p-2 text-[var(--text)]/55 transition duration-200 hover:bg-white/[0.06] hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><MoreHorizontal className="h-5 w-5" /></button>
           {menuOpen && <div role="menu" className="absolute start-0 top-full z-30 mt-1 min-w-40 rounded-xl border border-white/10 bg-[var(--surface)] p-1 shadow-xl">
             <button type="button" role="menuitem" onClick={() => void copyPostLink()} className="w-full rounded-lg px-3 py-2 text-right text-xs text-[var(--text)]/80 transition hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]">نسخ رابط المنشور</button>
+            {currentUserId === post.userId && <button type="button" role="menuitem" onClick={() => void deletePost()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs text-[var(--error)] transition hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><Trash2 className="h-3.5 w-3.5" />نقل إلى سلة الاسترجاع</button>}
           </div>}
         </div>
         {currentUserId && currentUserId !== post.userId && (
@@ -298,7 +322,7 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
             className="text-sm leading-7 text-[var(--text)]/85"
             style={!expandedCaption ? { display: '-webkit-box', WebkitLineClamp: 6, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : undefined}
           >
-            <button type="button" onClick={() => navigate(`/profile/${post.userId}`)} className="ml-1 font-semibold text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">{post.author}</button>
+            <button type="button" onClick={() => navigate(`/profile/${post.userId}`)} className="ml-1 font-semibold text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400">{post.author}</button>
             {post.caption}
           </p>
           {captionIsLong && <button type="button" onClick={() => setExpandedCaption((current) => !current)} className="mt-1 text-xs text-[var(--text)]/55 hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]">{expandedCaption ? 'أقل' : 'عرض المزيد'}</button>}
@@ -308,11 +332,11 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
       {hasAudio && post.url && (
         <div className="mx-4 mb-3 flex items-center gap-3 rounded-xl border border-white/10 bg-black/20 p-3">
           <AudioLines aria-hidden="true" className="h-5 w-5 shrink-0 text-[var(--accent)]" />
-          <audio controls preload="metadata" src={post.url} className="min-w-0 flex-1" />
+          {media.url && <audio controls preload="metadata" src={media.url} className="min-w-0 flex-1" />}
         </div>
       )}
 
-      {post.url && (hasImage || hasVideo) && <button type="button" onClick={openMedia} aria-label={hasVideo ? 'فتح الفيديو في ريلز' : 'عرض الصورة بالحجم الكامل'} className="group/media relative block w-full overflow-hidden bg-black text-right focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-400">
+      {post.url && (hasImage || hasVideo) && <button type="button" onClick={openMedia} aria-label={hasVideo ? 'فتح الفيديو في ريلز' : 'عرض الصورة بالحجم الكامل'} className="group/media relative block w-full overflow-hidden bg-black text-right focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-400">
         <div className="relative mx-auto aspect-[4/5] max-h-[600px] w-full overflow-hidden bg-black sm:aspect-video">
           {mediaError ? (
             <div className="absolute inset-0 grid place-items-center text-white/35">
@@ -321,11 +345,17 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
           ) : hasVideo ? (
             <>
               <video
-                src={post.url}
+                src={media.url ?? undefined}
                 muted
                 playsInline
                 preload="metadata"
                 onLoadedData={() => setMediaLoaded(true)}
+                onLoadedMetadata={(event: SyntheticEvent<HTMLVideoElement>) => {
+                  const duration = Math.floor(event.currentTarget.duration);
+                  if (Number.isFinite(duration) && duration >= 0) {
+                    setVideoDuration(`${String(Math.floor(duration / 60)).padStart(2, '0')}:${String(duration % 60).padStart(2, '0')}`);
+                  }
+                }}
                 onError={() => { setMediaLoaded(true); setMediaError(true); }}
                 className="absolute inset-0 h-full w-full object-cover"
               />
@@ -334,11 +364,12 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
                   <Play className="h-6 w-6 fill-current" />
                 </span>
               </div>
+              {videoDuration && <span className="absolute bottom-3 right-3 rounded-lg bg-black/75 px-2 py-1 text-[11px] font-semibold text-white backdrop-blur">{videoDuration}</span>}
             </>
           ) : (
             <>
               <img
-                src={post.url}
+                src={media.url ?? undefined}
                 alt={post.caption ?? 'منشور'}
                 onLoad={() => setMediaLoaded(true)}
                 onError={() => { setMediaLoaded(true); setMediaError(true); }}
@@ -355,10 +386,10 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
 
       <div className="px-3 pb-4 pt-2 sm:px-4">
         <div className="mb-2 flex items-stretch gap-1 border-b border-white/[0.06] pb-2">
-          <button type="button" onClick={() => void toggleLike()} disabled={likeLoading || !currentUserId} aria-label={liked ? 'إزالة الإعجاب' : 'إعجاب'} aria-pressed={liked} className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold transition duration-200 hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:cursor-wait disabled:opacity-60 ${liked ? 'text-[var(--accent)]' : 'text-[var(--text)]/65'}`}><span className="flex items-center gap-1.5"><Heart className="h-4 w-4" fill={liked ? 'currentColor' : 'none'} /><span>تفاعل</span></span><span>{likeCount.toLocaleString('en-US')}</span></button>
-          <button type="button" onClick={() => document.getElementById(`comment-input-${post.id}`)?.focus()} aria-label={commentsLabel} className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold text-[var(--text)]/65 transition duration-200 hover:bg-white/[0.05] hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><span className="flex items-center gap-1.5"><MessageCircle className="h-4 w-4" /><span>{commentsLabel}</span></span><span>{commentCount.toLocaleString('en-US')}</span></button>
-          <button type="button" onClick={() => void sharePost()} aria-label="مشاركة المنشور" className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold text-[var(--text)]/65 transition duration-200 hover:bg-white/[0.05] hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><span className="flex items-center gap-1.5"><Send className="h-4 w-4" /><span>شارك</span></span><span aria-hidden="true">&nbsp;</span></button>
-          <button type="button" onClick={() => void toggleSaved()} disabled={!currentUserId || saveLoading} aria-label={saved ? 'إزالة من المحفوظات' : 'حفظ المنشور'} aria-pressed={saved} className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold transition duration-200 hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50 ${saved ? 'text-[var(--accent)]' : 'text-[var(--text)]/65 hover:text-[var(--text)]'}`}><span className="flex items-center gap-1.5"><Bookmark className="h-4 w-4" /><span>حفظ</span></span><span aria-hidden="true">&nbsp;</span></button>
+          <button type="button" onClick={() => void toggleLike()} disabled={likeLoading || !currentUserId} aria-label={liked ? 'إزالة الإعجاب' : 'إعجاب'} aria-pressed={liked} className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold transition duration-200 hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:cursor-wait disabled:opacity-60 ${liked ? 'text-rose-500' : 'text-white/80'}`}><span className="flex items-center gap-1.5"><Heart className="h-4 w-4" fill={liked ? 'currentColor' : 'none'} /><span>تفاعل</span></span><span>{likeCount.toLocaleString('en-US')}</span></button>
+          <button type="button" onClick={() => document.getElementById(`comment-input-${post.id}`)?.focus()} aria-label={commentsLabel} className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold text-white/80 transition duration-200 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><span className="flex items-center gap-1.5"><MessageCircle className="h-4 w-4" /><span>{commentsLabel}</span></span><span>{commentCount.toLocaleString('en-US')}</span></button>
+          <button type="button" onClick={() => void sharePost()} aria-label="مشاركة المنشور" className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold text-white/80 transition duration-200 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><span className="flex items-center gap-1.5"><Send className="h-4 w-4" /><span>شارك</span></span><span aria-hidden="true">&nbsp;</span></button>
+          <button type="button" onClick={() => void toggleSaved()} disabled={!currentUserId || saveLoading} aria-label={saved ? 'إزالة من المحفوظات' : 'حفظ المنشور'} aria-pressed={saved} className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold transition duration-200 hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50 ${saved ? 'text-gold-400' : 'text-white/80 hover:text-white'}`}><span className="flex items-center gap-1.5"><Bookmark className="h-4 w-4" /><span>حفظ</span></span><span aria-hidden="true">&nbsp;</span></button>
         </div>
 
         <p className="mb-2 text-xs font-semibold text-[var(--text)]/55">{likeCount.toLocaleString('en-US')} تفاعل مع هاد المنشور · {commentCount.toLocaleString('en-US')} تعليق</p>
@@ -383,7 +414,7 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
       {lightboxOpen && !hasVideo && (
         createPortal(<div role="dialog" aria-modal="true" aria-label="عرض الصورة" dir={directionForLanguage(getStoredLanguage())} onMouseDown={(event) => { if (event.target === event.currentTarget) setLightboxOpen(false); }} className="fixed inset-0 z-[200] flex items-center justify-center bg-black/95 p-3 sm:p-8">
           <button type="button" onClick={() => setLightboxOpen(false)} aria-label="إغلاق الصورة" className="absolute inset-inline-start-4 top-4 z-10 rounded-full bg-[var(--text)]/10 p-2 text-[var(--text)] transition hover:scale-105 hover:bg-[var(--text)]/20"><X className="h-6 w-6" /></button>
-          <img src={post.url ?? undefined} alt={post.caption ?? 'منشور'} onClick={(event) => event.stopPropagation()} className="max-h-full max-w-full rounded-lg object-contain" />
+          {media.url && <img src={media.url} alt={post.caption ?? 'منشور'} onClick={(event) => event.stopPropagation()} className="max-h-full max-w-full rounded-lg object-contain" />}
         </div>, document.body)
       )}
     </article>

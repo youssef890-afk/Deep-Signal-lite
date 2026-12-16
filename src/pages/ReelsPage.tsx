@@ -28,6 +28,7 @@ import AnimatedAvatar from '@/components/AnimatedAvatar';
 import Handle from '@/components/Handle';
 import PostSummarizer from '@/components/PostSummarizer';
 import { getStoredLanguage, translate } from '@/lib/i18n';
+import { useSignedMediaUrl } from '@/lib/storageMedia';
 
 interface Reel {
   id: string;
@@ -209,6 +210,7 @@ function ReelItem({
   navigate: ReturnType<typeof useNavigate>;
   preloadNext: boolean;
 }) {
+  const media = useSignedMediaUrl(reel.video_url);
   const videoRef =
     useRef<HTMLVideoElement>(null);
 
@@ -394,7 +396,7 @@ function ReelItem({
     >
       <video
         ref={videoRef}
-        src={reel.video_url}
+        src={media.url ?? undefined}
         loop
         playsInline
         muted

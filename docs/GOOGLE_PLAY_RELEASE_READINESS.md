@@ -3,7 +3,7 @@
 **Checked:** 24 November 2026  
 **Status:** Not ready to submit yet.  
 **Scope:** Local Lite repository only. Production Supabase and Play Console were not changed or verified.
-**Target audience:** 18+ (confirmed by the app owner).
+**Target audience:** 13+ (requested by the app owner; content and UGC safety still require review before store classification).
 
 This checklist records repository evidence and release blockers. It does not claim legal, policy, or production approval.
 
@@ -19,7 +19,7 @@ This checklist records repository evidence and release blockers. It does not cla
 - Stories depend on the local draft migration `20261124000200_follower_stories.sql`. The Supabase Table Editor screenshot supplied in this thread does not show `stories` or `story_views`; the app now identifies a missing table and disables story uploads instead of showing a generic error. Story creation and viewing remain unavailable until the migration and private Storage bucket/policies are verified in staging and deliberately deployed.
 - Profile safety actions support reporting a user and blocking. Post cards now expose report/block actions for other users' posts. These UI paths still need staging checks against the actual production-equivalent RLS policies and a staffed moderation process.
 - Authenticated app access is now gated by explicit community-rules acceptance. The accepted rules version and timestamp are recorded in Supabase Auth `user_metadata`; this is an acknowledgement record, not an authorization control. The policy page and acceptance flow still need staging verification.
-- Sign-up now requires a birth date and rejects users younger than 18 in the client UI; the birth date is not sent to Supabase. This is not server-side age enforcement and can be bypassed by calling Auth directly, so the 18+ audience declaration still needs an owner-approved server-side approach before claiming an enforced age restriction.
+- Sign-up requires a self-declared birth date and rejects users younger than 13 in both the client UI and the local database signup trigger. This is not proof of age: a user can submit a fabricated birth date. Review content and UGC safety for a 13+ audience, and use an approved age-assurance provider if stronger age verification is required.
 - The app manifest requests Internet, Camera, and Record Audio permissions. Verify the in-app disclosure and Data safety answers against the actual avatar, room, call, AI, and upload flows.
 - `google-services.json` and local Android signing-key files are absent. Push notifications will not work through the Google Services setup until configured; this is not itself a submission blocker if push is not advertised.
 

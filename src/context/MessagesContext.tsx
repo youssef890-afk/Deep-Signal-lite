@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { getStoredLanguage, translate } from '@/lib/i18n';
 import { readBooleanPreference } from '@/lib/localPreferences';
+import { getSafeMessengerErrorCode, getSafeMessengerErrorDiagnostics } from '@/lib/messengerQuery';
 
 interface MessagesContextValue {
   unreadCount: number;
@@ -29,12 +30,17 @@ export function MessagesProvider({ children }: { children: ReactNode }) {
       setIncomingCall(null);
       return;
     }
-    const { data: count, error } = await supabase.rpc('count_my_unread_messages');
-    if (error) {
-      console.error('Unread message count could not be refreshed:', error);
+    try {
+      const { data: count, error } = await supabase.rpc('count_my_unread_messages');
+      if (error) {
+        console.error('Unread message count could not be refreshed:', getSafeMessengerErrorDiagnostics(error));
+        return;
+      }
+      setUnreadCount(Number(count) || 0);
+    } catch (error) {
+      console.error('Unread message count request failed:', getSafeMessengerErrorDiagnostics(error));
       return;
     }
-    setUnreadCount(Number(count) || 0);
   }, [user]);
 
   useEffect(() => {
@@ -120,7 +126,13 @@ export function MessagesProvider({ children }: { children: ReactNode }) {
           });
         }
       )
-      .subscribe();
+      .subscribe((status, error) => {
+        if (status !== 'CHANNEL_ERROR' && status !== 'TIMED_OUT') return;
+        console.warn('Messenger notification Realtime subscription is unavailable:', {
+          status,
+          code: getSafeMessengerErrorCode(error),
+        });
+      });
 
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') void refreshUnread();

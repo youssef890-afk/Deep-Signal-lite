@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSignedMediaUrl } from '@/lib/storageMedia';
 
 export interface AnimatedAvatarProps {
   name: string;
@@ -32,15 +33,16 @@ export default function AnimatedAvatar({
 
   const [imageLoaded, setImageLoaded] = useState(false);
   const [imageError, setImageError] = useState(false);
+  const media = useSignedMediaUrl(src);
 
   useEffect(() => {
-    if (!src) {
+    if (!media.url) {
       setImageLoaded(true);
       setImageError(false);
       return;
     }
     const img = new Image();
-    img.src = src;
+    img.src = media.url;
     img.onload = () => {
       setImageLoaded(true);
       setImageError(false);
@@ -53,7 +55,7 @@ export default function AnimatedAvatar({
       img.onload = null;
       img.onerror = null;
     };
-  }, [src]);
+  }, [media.url]);
 
   const base = `${sizeClasses[size]} rounded-full flex items-center justify-center font-bold text-white shadow-lg transition-shadow duration-200`;
   const ringClass = ring ? 'ring-2 ring-white/25 ring-offset-2 ring-offset-[var(--bg)]' : '';
@@ -68,8 +70,8 @@ export default function AnimatedAvatar({
       tabIndex={onClick ? 0 : undefined}
       aria-label={onClick ? name : undefined}
     >
-      {src && !imageError && imageLoaded ? (
-        <img src={src} alt={name} className="h-full w-full object-cover" />
+      {media.url && !imageError && imageLoaded ? (
+        <img src={media.url} alt={name} className="h-full w-full object-cover" />
       ) : (
         <svg
           className="h-full w-full -rotate-6"

@@ -1,17 +1,20 @@
-import { ArrowLeft, CircleDot, Home, MessageCircle, Phone, Sparkles, Users } from 'lucide-react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { CircleDot, Home, MessageCircle, Phone, Sparkles, Users } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { appFeatures } from '@/lib/appFeatures';
+import { useMessages } from '@/context/MessagesContext';
 
 const links = [
-  { to: '/chat', label: 'Chats', Icon: MessageCircle },
-  { to: '/messenger/calls', label: 'Calls', Icon: Phone },
-  { to: '/messenger/groups', label: 'Groups', Icon: Users },
-  { to: '/messenger/status', label: 'Status', Icon: CircleDot },
-  { to: '/messenger/assistant', label: 'AI Assistant', Icon: Sparkles },
+  { to: '/feed', label: 'الرئيسية', Icon: Home },
+  { to: '/chat', label: 'الرسائل', Icon: MessageCircle },
+  { to: '/messenger/calls', label: 'المكالمات', Icon: Phone },
+  { to: '/messenger/groups', label: 'المجموعات', Icon: Users },
+  { to: '/messenger/status', label: 'الحالة', Icon: CircleDot },
+  ...(appFeatures.jokalAI ? [{ to: '/messenger/assistant', label: 'المساعد', Icon: Sparkles }] : []),
 ];
 
 export default function MessengerNavigation() {
   const location = useLocation();
-  const navigate = useNavigate();
+  const { unreadCount } = useMessages();
   const state = location.state as { messengerReturnTo?: unknown } | null;
   const returnTo = typeof state?.messengerReturnTo === 'string'
     && state.messengerReturnTo.startsWith('/')
@@ -22,43 +25,37 @@ export default function MessengerNavigation() {
     : '/feed';
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--surface)]/95 text-[var(--text)] shadow-lg backdrop-blur-xl">
-      <div className="mx-auto flex min-h-16 max-w-[1500px] items-center gap-3 px-3 sm:px-6">
-        <button
-          type="button"
-          onClick={() => navigate(returnTo, { replace: false })}
-          aria-label="العودة إلى Deep Signal"
-          className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-white/10 px-3 text-xs font-semibold text-white/75 transition hover:border-[var(--accent)]/40 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-        >
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          <Home className="hidden h-4 w-4 sm:block" aria-hidden="true" />
-          <span className="hidden sm:inline">Deep Signal</span>
-        </button>
-
-        <nav aria-label="Messenger" className="flex min-w-0 flex-1 items-center justify-end gap-1 overflow-x-auto sm:justify-center">
-          {links.map(({ to, label, Icon }) => {
-            const active = to === '/chat'
-              ? location.pathname === '/chat' || location.pathname.startsWith('/chat/')
-              : location.pathname === to || location.pathname.startsWith(`${to}/`);
-            return (
-              <Link
-                key={to}
-                to={to}
-                state={{ messengerReturnTo: returnTo }}
-                aria-current={active ? 'page' : undefined}
-                className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-xl px-2.5 text-[11px] font-semibold transition sm:px-3 sm:text-xs ${
-                  active
-                    ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                    : 'text-white/55 hover:bg-white/[0.05] hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4" aria-hidden="true" />
-                <span className="hidden md:inline">{label}</span>
-              </Link>
-            );
-          })}
-        </nav>
+    <nav
+      aria-label="Messenger"
+      className="fixed inset-x-0 bottom-0 z-50 border-t border-[var(--border)] bg-[var(--surface)]/95 pb-[env(safe-area-inset-bottom)] text-[var(--text)] shadow-[0_-12px_40px_rgba(0,0,0,.4)] backdrop-blur-xl"
+      dir="ltr"
+    >
+      <div className="mx-auto flex h-[var(--mobile-nav-height)] max-w-3xl items-stretch px-1 sm:px-3">
+        {links.map(({ to, label, Icon }) => {
+          const active = to === '/chat'
+            ? location.pathname === '/chat' || location.pathname.startsWith('/chat/')
+            : location.pathname === to || location.pathname.startsWith(`${to}/`);
+          return (
+            <Link
+              key={to}
+              to={to}
+              state={to === '/feed' ? undefined : { messengerReturnTo: returnTo }}
+              aria-current={active ? 'page' : undefined}
+              aria-label={label}
+              className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-0.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] ${
+                active ? 'text-[var(--accent)]' : 'text-white/65 hover:text-white'
+              }`}
+            >
+              <span className="relative">
+                <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
+                {to === '/chat' && unreadCount > 0 && <span className="absolute -end-2 -top-2 grid min-h-4 min-w-4 place-items-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+              </span>
+              <span className="hidden max-w-full truncate text-[9px] font-medium sm:inline">{label}</span>
+              {active && <span className="absolute inset-x-[32%] top-0 h-0.5 rounded-full bg-current" />}
+            </Link>
+          );
+        })}
       </div>
-    </header>
+    </nav>
   );
 }

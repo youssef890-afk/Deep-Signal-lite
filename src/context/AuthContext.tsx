@@ -18,13 +18,8 @@ interface Profile {
   cover_url?: string | null;
   bio: string | null;
   avatar_url?: string | null;
-  avatar_config?: Record<string, string> | null;
   avatar_type?: 'uploaded' | 'generated' | 'emoji' | null;
   avatar_emoji?: string | null;
-  pending_avatar_url?: string | null;
-  avatar_generations_used?: number;
-  last_avatar_generated_at?: string | null;
-  onboarding_completed?: boolean;
   display_id?: number | string | null;
 }
 
@@ -42,7 +37,7 @@ interface AuthContextType {
     email: string,
     password: string,
     username: string,
-    extraMetadata?: { phone?: string; birth_date?: string; full_name?: string; avatar_url?: string }
+    extraMetadata: { phone?: string; birth_date: string; full_name?: string; avatar_url?: string }
   ) => Promise<{
     error: Error | null;
     user: User | null;
@@ -143,14 +138,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        const [publicExtrasResult, privateProfileResult] = await Promise.all([
-          supabase
-            .from("profiles")
-            .select("cover_url, display_id, avatar_type, avatar_emoji, avatar_config")
-            .eq("id", userId)
-            .maybeSingle(),
-          supabase.rpc('get_my_profile_private'),
-        ]);
+        const publicExtrasResult = await supabase
+          .from("profiles")
+          .select("cover_url, display_id, avatar_type, avatar_emoji")
+          .eq("id", userId)
+          .maybeSingle();
 
         let publicExtras: Partial<Profile> = {};
         if (publicExtrasResult.error) {
@@ -159,35 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           publicExtras = publicExtrasResult.data;
         }
 
-        let privateProfile = Array.isArray(privateProfileResult.data)
-          ? privateProfileResult.data[0]
-          : privateProfileResult.data;
-        const missingPrivateProfileRpc = Boolean(
-          privateProfileResult.error
-          && ['PGRST202', '42883'].includes(privateProfileResult.error.code)
-          && /get_my_profile_private/i.test(
-            `${privateProfileResult.error.message} ${privateProfileResult.error.details ?? ''}`,
-          ),
-        );
-
-        if (missingPrivateProfileRpc) {
-          // This path is only for the pre-migration schema. If column grants have
-          // already been narrowed, RLS/SQL privileges reject the legacy read.
-          const legacyPrivateResult = await supabase
-            .from('profiles')
-            .select('pending_avatar_url, avatar_generations_used, last_avatar_generated_at, onboarding_completed')
-            .eq('id', userId)
-            .maybeSingle();
-          if (legacyPrivateResult.error) {
-            console.warn('Private profile RPC is missing and legacy private columns are not readable.');
-          } else {
-            privateProfile = legacyPrivateResult.data;
-          }
-        } else if (privateProfileResult.error) {
-          console.warn('Private profile fields are unavailable:', privateProfileResult.error.code);
-        }
-
-        setProfile({ ...publicProfile, ...publicExtras, ...(privateProfile ?? {}) });
+        setProfile({ ...publicProfile, ...publicExtras });
       } catch (error) {
         console.error("Profile loading error:", error);
         setProfile(null);
@@ -313,7 +277,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     email: string,
     password: string,
     username: string,
-    extraMetadata?: { phone?: string; birth_date?: string; full_name?: string; avatar_url?: string }
+    extraMetadata: { phone?: string; birth_date: string; full_name?: string; avatar_url?: string }
   ) => {
     try {
       setAuthPersistence(true);
@@ -341,6 +305,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ),
           user: null,
         };
+      }
+
+      if (!extraMetadata.birth_date) {
+        return { error: new Error('تاريخ الميلاد مطلوب'), user: null };
       }
 
       const { data, error } = await supabase.auth.signUp({

@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   Accessibility, ArrowLeft, Bell, Check, ChevronLeft, Download, Eye,
   Globe, Info, Lock, LogOut, Monitor, Palette, Shield, Sparkles, Trash2,
-  User, UserRound, X,
+  RotateCcw, User, UserRound, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -12,8 +12,10 @@ import { useTheme, type ThemeMode } from '@/context/ThemeContext';
 import { supabase } from '@/lib/supabase';
 import { Button, Input } from '@/components/ui';
 import Handle from '@/components/Handle';
+import Avatar from '@/components/Avatar';
 import { useModalScrollLock } from '@/hooks/useModalLayer';
 import { appFeatures } from '@/lib/appFeatures';
+import { uploadProfileAvatar } from '@/lib/profileAvatarStorage';
 import {
   directionForLanguage, getStoredLanguage, setStoredLanguage, translate,
   type Language, type TranslationKey,
@@ -161,6 +163,7 @@ export default function SettingsPage() {
   const [wordInput, setWordInput] = useState('');
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletionSaving, setDeletionSaving] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -285,21 +288,12 @@ export default function SettingsPage() {
 
   const handleAvatarChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    event.target.value = '';
     if (!file || !user) return;
     setAvatarSaving(true);
     try {
-      const extension = file.name.split('.').pop() || 'jpg';
-      const path = `${user.id}/${user.id}_avatar.${extension}`;
-      const { error: uploadError } = await supabase.storage.from('avatars').upload(path, file, { cacheControl: '3600', upsert: true });
-      if (uploadError) throw uploadError;
-      const { data } = supabase.storage.from('avatars').getPublicUrl(path);
-      const { error: updateError } = await supabase.from('profiles').update({
-        avatar_url: data.publicUrl,
-        avatar_type: 'uploaded',
-        avatar_emoji: null,
-      }).eq('id', user.id);
-      if (updateError) throw updateError;
-      setAvatarUrl(data.publicUrl);
+      const publicUrl = await uploadProfileAvatar(user.id, file);
+      setAvatarUrl(publicUrl);
       await refreshProfile();
       notify(t('saved'));
     } catch (error) {
@@ -347,6 +341,27 @@ export default function SettingsPage() {
     const { error } = await supabase.auth.signOut({ scope: 'global' });
     if (error) notify(t('saveError'), true);
     else navigate('/login', { replace: true });
+  };
+
+  const requestAccountDeletion = async () => {
+    setDeletionSaving(true);
+    const { error } = await supabase.rpc('request_account_deletion');
+    if (error) {
+      console.error('Account deletion request failed:', error);
+      notify(t('saveError'), true);
+      setDeletionSaving(false);
+      return;
+    }
+    setDeleteOpen(false);
+    notify('تم جدولة حذف الحساب. يمكنك إلغاء الطلب عند تسجيل الدخول خلال 14 يوماً.');
+    const { error: signOutError } = await supabase.auth.signOut({ scope: 'global' });
+    if (signOutError) {
+      console.error('Could not sign out after scheduling account deletion:', signOutError);
+      notify(t('saveError'), true);
+    } else {
+      navigate('/login', { replace: true });
+    }
+    setDeletionSaving(false);
   };
 
   const exportData = async () => {
@@ -410,7 +425,7 @@ export default function SettingsPage() {
           <form onSubmit={(event) => void handleSaveProfile(event)} className="space-y-4">
             <div className="flex items-center gap-4 border-b border-white/[0.07] pb-4">
               <div className="h-16 w-16 overflow-hidden rounded-full border border-white/15 bg-white/10">
-                {avatarUrl ? <img src={avatarUrl} alt={t('changePhoto')} className="h-full w-full object-cover" /> : <div className="grid h-full w-full place-items-center"><UserRound className="h-7 w-7 text-white/60" /></div>}
+                {avatarUrl ? <Avatar src={avatarUrl} name={fullName || username} size={64} /> : <div className="grid h-full w-full place-items-center"><UserRound className="h-7 w-7 text-white/60" /></div>}
               </div>
               <div>
                 <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-white/10 px-3 py-2 text-xs font-semibold transition hover:bg-white/15">
@@ -585,6 +600,7 @@ export default function SettingsPage() {
     if (activeTab === 'data') return (
       <SettingsSection title={t('data')}>
         <SettingsRow label={t('downloadData')}><button type="button" disabled={saving} onClick={() => void exportData()} aria-label={t('downloadData')} className="rounded-lg bg-white/10 p-2.5 transition hover:scale-105 hover:bg-white/15 disabled:opacity-50"><Download className="h-4 w-4" /></button></SettingsRow>
+        <SettingsRow label="سلة الاسترجاع"><button type="button" onClick={() => navigate('/trash')} aria-label="سلة الاسترجاع" className="rounded-lg bg-white/10 p-2.5 transition hover:scale-105 hover:bg-white/15"><RotateCcw className="h-4 w-4" /></button></SettingsRow>
         <SettingsRow label={t('deleteAccount')}><button type="button" onClick={() => setDeleteOpen(true)} aria-label={t('deleteAccount')} className="rounded-lg bg-[var(--error)]/10 p-2.5 text-[var(--error)] transition hover:scale-105 hover:bg-[var(--error)]/20"><Trash2 className="h-4 w-4" /></button></SettingsRow>
       </SettingsSection>
     );
@@ -663,7 +679,7 @@ export default function SettingsPage() {
             <div className="mb-4 flex items-center justify-between"><h2 id="delete-title" className="text-lg font-semibold text-[var(--error)]">{t('deleteModalTitle')}</h2><button type="button" onClick={() => setDeleteOpen(false)} aria-label={t('cancel')} className="rounded-lg p-2 text-white/55 hover:bg-white/5"><X className="h-5 w-5" /></button></div>
             <p className="mb-4 text-sm leading-6 text-white/65">{t('deleteWarning')}</p>
             <p role="status" className="mb-4 rounded-lg border border-white/10 bg-white/[0.03] p-3 text-sm leading-6 text-white/60">{t('deleteUnavailable')}</p>
-            <div className="flex justify-end gap-2"><button type="button" onClick={() => setDeleteOpen(false)} className="rounded-lg px-4 py-2 text-sm text-white/60 hover:bg-white/5">{t('cancel')}</button><button type="button" disabled aria-disabled="true" className="rounded-lg bg-[var(--error)] px-4 py-2 text-sm font-semibold text-white/50 disabled:cursor-not-allowed disabled:opacity-40">{t('unavailable')}</button></div>
+            <div className="flex justify-end gap-2"><button type="button" onClick={() => setDeleteOpen(false)} className="rounded-lg px-4 py-2 text-sm text-white/60 hover:bg-white/5">{t('cancel')}</button><button type="button" disabled={deletionSaving} onClick={() => void requestAccountDeletion()} className="rounded-lg bg-[var(--error)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{deletionSaving ? t('saving') : t('deleteConfirm')}</button></div>
           </section>
         </div>, document.body)
       )}

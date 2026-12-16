@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { useAuth } from '@/context/AuthContext';
+import Avatar from '@/components/Avatar';
 import { supabase } from '@/lib/supabase';
 import { ArrowUpRight, Loader2, Mic2, Plus, Radio, Search, Users, X } from 'lucide-react';
 import { useModalScrollLock } from '@/hooks/useModalLayer';
@@ -237,7 +238,9 @@ export default function RoomsPage() {
                 className="flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 transition hover:border-[var(--accent)]/25 hover:bg-[var(--surface-2)]"
               >
                 <div className="relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl bg-[var(--surface-2)] text-sm font-bold text-white">
-                  {room.profiles?.avatar_url ? <img src={room.profiles.avatar_url} alt="" className="h-full w-full object-cover" /> : (room.profiles?.username?.charAt(0) || 'غ').toUpperCase()}
+                  {room.profiles?.avatar_url
+                    ? <Avatar src={room.profiles.avatar_url} name={room.profiles.username} size={40} />
+                    : (room.profiles?.username?.charAt(0) || 'غ').toUpperCase()}
                   <span className="absolute bottom-0.5 start-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface)] bg-[var(--success)]" />
                   {onlineIds.includes(room.created_by) && <span aria-label="متصل الآن" className="absolute end-0.5 top-0.5 h-3 w-3 rounded-full border-2 border-[var(--surface)] bg-[var(--accent)]" />}
                 </div>

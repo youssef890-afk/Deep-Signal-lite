@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, Loader2, Plus, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { ChevronLeft, ChevronRight, Loader2, Plus, Trash2, X } from 'lucide-react';
 import Avatar from '@/components/Avatar';
 import { useAuth } from '@/context/AuthContext';
 import { getStoredLanguage, translate } from '@/lib/i18n';
@@ -71,6 +72,7 @@ function getStoryErrorDetails(error: unknown) {
 
 export default function StoriesStrip() {
   const { user, profile: ownProfile } = useAuth();
+  const navigate = useNavigate();
   const currentUserId = user?.id;
   const t = (key: Parameters<typeof translate>[1]) => translate(getStoredLanguage(), key);
   const [stories, setStories] = useState<Story[]>([]);
@@ -101,6 +103,7 @@ export default function StoriesStrip() {
   }, [stories]);
 
   const ownGroupIndex = groups.findIndex((group) => group.userId === user?.id);
+  const followedGroups = groups.filter((group) => group.userId !== user?.id);
   const activeGroup = selectedGroupIndex === null ? null : groups[selectedGroupIndex] ?? null;
   const activeStory = activeGroup?.stories[selectedStoryIndex] ?? null;
   const activeStoryId = activeStory?.id;
@@ -352,7 +355,19 @@ export default function StoriesStrip() {
     setSelectedGroupIndex(index);
   }
 
-  const ownGroup = ownGroupIndex >= 0 ? groups[ownGroupIndex] : null;
+  async function deleteStory(story: Story) {
+    if (!user || story.user_id !== user.id) return;
+    const { error } = await supabase.rpc('soft_delete_my_story', { p_story_id: story.id });
+    if (error) {
+      console.error('Story could not be moved to recovery trash:', error);
+      setStoryError('تعذر حذف القصة. حاول مرة أخرى.');
+      return;
+    }
+    setSelectedGroupIndex(null);
+    setStories((current) => current.filter((entry) => entry.id !== story.id));
+    setRefreshKey((current) => current + 1);
+  }
+
   const storyDialog = activeGroup && activeStory ? createPortal(
     <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedGroupIndex(null); }} className="fixed inset-0 z-[120] grid place-items-center bg-black/95 p-2 sm:p-5">
       <section role="dialog" aria-modal="true" aria-label={`${activeGroup.profile?.username ?? t('yourStory')}, ${t('storiesTitle')}`} className="relative flex h-[min(92dvh,860px)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#08080b] shadow-2xl">
@@ -363,6 +378,7 @@ export default function StoriesStrip() {
           <Avatar src={activeGroup.profile?.avatar_url} name={activeGroup.profile?.full_name ?? activeGroup.profile?.username ?? t('yourStory')} type={activeGroup.profile?.avatar_type} emoji={activeGroup.profile?.avatar_emoji} size={34} />
           <span className="min-w-0 flex-1 truncate text-sm font-semibold">{activeGroup.userId === user?.id ? t('yourStory') : activeGroup.profile?.full_name || activeGroup.profile?.username || 'Deep-Signal'}</span>
           <time className="text-[10px] text-white/65">{new Intl.DateTimeFormat(getStoredLanguage(), { hour: '2-digit', minute: '2-digit' }).format(new Date(activeStory.created_at))}</time>
+          {activeGroup.userId === user?.id && <button type="button" onClick={() => void deleteStory(activeStory)} aria-label="نقل القصة إلى سلة الاسترجاع" className="grid h-9 w-9 place-items-center rounded-full bg-black/35 text-white/75 hover:text-[var(--error)]"><Trash2 className="h-4 w-4" /></button>}
           <button type="button" onClick={() => setSelectedGroupIndex(null)} aria-label={t('storyClose')} className="grid h-9 w-9 place-items-center rounded-full bg-black/35 text-white hover:bg-black/60"><X className="h-5 w-5" /></button>
         </header>
 
@@ -386,49 +402,70 @@ export default function StoriesStrip() {
 
   return (
     <>
-      <section aria-labelledby="stories-title" className="mb-5 rounded-3xl border border-white/[0.08] bg-[var(--surface)] p-4 sm:p-5">
-        <header className="mb-3 flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 id="stories-title" className="text-sm font-bold">{t('storiesTitle')}</h2>
-            <p className="mt-1 text-[11px] text-white/45">{t('storyAudienceExpiry')}</p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {loading && <Loader2 aria-label={t('loading')} className="h-4 w-4 animate-spin text-[var(--accent)]" />}
-            <button type="button" disabled={uploading || storiesUnavailable} onClick={() => fileInputRef.current?.click()} aria-label={t('yourStory')} className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/10 px-2 text-[10px] font-medium text-white/70 transition hover:bg-white/[0.05] disabled:opacity-50"><Plus className="h-3.5 w-3.5" />{t('yourStory')}</button>
-          </div>
-        </header>
+      <section aria-label={t('storiesTitle')} className="relative mb-2">
+        {loading && <Loader2 aria-label={t('loading')} className="absolute right-1 top-1 z-10 h-4 w-4 animate-spin text-gold-400" />}
 
         {storiesUnavailable ? (
           <p role="status" className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-4 text-center text-xs text-white/55">{t('storiesUnavailable')}</p>
         ) : (
           <>
             <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" className="hidden" onChange={(event) => void publishStory(event)} />
-            <div className="flex snap-x gap-4 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              <button type="button" disabled={uploading} onClick={() => ownGroup ? openGroup(ownGroupIndex) : fileInputRef.current?.click()} className="flex w-[76px] shrink-0 snap-start flex-col items-center gap-2 rounded-xl p-1 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-60">
-                <span className={`relative grid h-[64px] w-[64px] place-items-center rounded-full p-[2px] ${ownGroup ? 'bg-gradient-to-br from-violet-500 via-fuchsia-500 to-blue-500' : 'bg-white/15'}`}>
-                  <span className="grid h-full w-full place-items-center rounded-full bg-[var(--surface)] p-[3px]">
-                    <Avatar src={ownProfile?.avatar_url} name={ownProfile?.full_name ?? ownProfile?.username ?? user?.email ?? t('yourStory')} type={ownProfile?.avatar_type} emoji={ownProfile?.avatar_emoji} size={52} />
-                  </span>
-                  <span className="absolute -bottom-0.5 -right-0.5 grid h-5 w-5 place-items-center rounded-full border-2 border-[var(--surface)] bg-[var(--accent)] text-[var(--accent-foreground)]"><Plus className="h-3 w-3" /></span>
-                </span>
-                <span className="w-full truncate text-[10px] font-medium text-white/75">{uploading ? '…' : t('yourStory')}</span>
-              </button>
+            <div className="flex min-h-[82px] snap-x gap-3 overflow-x-auto px-1 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {user && (
+                <div className="relative flex w-[76px] shrink-0 snap-start flex-col items-center gap-2 p-1 text-center">
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => ownGroupIndex >= 0 ? openGroup(ownGroupIndex) : fileInputRef.current?.click()}
+                    aria-label={t('yourStory')}
+                    className="grid h-[64px] w-[64px] place-items-center rounded-full bg-gradient-to-br from-gold-300 via-gold-500 to-gold-700 p-[2px] shadow-[0_0_14px_rgba(245,158,11,.2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-60"
+                  >
+                    <span className="grid h-full w-full place-items-center overflow-hidden rounded-full bg-zinc-950 p-[3px]">
+                      <Avatar
+                        src={ownProfile?.avatar_url}
+                        name={ownProfile?.full_name ?? ownProfile?.username ?? t('yourStory')}
+                        type={ownProfile?.avatar_type}
+                        emoji={ownProfile?.avatar_emoji}
+                        size={56}
+                      />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => fileInputRef.current?.click()}
+                    aria-label="إضافة قصة"
+                    className="absolute right-0 top-[42px] grid h-6 w-6 place-items-center rounded-full border-2 border-zinc-950 bg-gold-500 text-zinc-950 shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-300 disabled:opacity-60"
+                  >
+                    {uploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                  </button>
+                  <span className="w-full truncate text-[10px] font-medium text-white/90">{t('yourStory')}</span>
+                </div>
+              )}
               {groups.map((group, index) => {
                 if (group.userId === user?.id) return null;
                 const name = group.profile?.full_name?.trim() || group.profile?.username?.trim() || 'Deep-Signal';
                 const unseen = group.stories.some((story) => !viewedStoryIds.has(story.id));
                 return (
-                  <button key={group.userId} type="button" onClick={() => openGroup(index)} className="flex w-[76px] shrink-0 snap-start flex-col items-center gap-2 rounded-xl p-1 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
-                    <span className={`grid h-[64px] w-[64px] place-items-center rounded-full p-[2px] ${unseen ? 'bg-gradient-to-br from-violet-500 via-fuchsia-500 to-blue-500' : 'bg-white/20'}`}>
+                  <button key={group.userId} type="button" onClick={() => openGroup(index)} className="flex w-[76px] shrink-0 snap-start flex-col items-center gap-2 rounded-xl p-1 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400">
+                    <span className={`grid h-[64px] w-[64px] place-items-center rounded-full p-[2px] ${unseen ? 'bg-gradient-to-br from-gold-300 via-gold-500 to-gold-700 shadow-[0_0_14px_rgba(245,158,11,.2)]' : 'bg-white/20'}`}>
                       <span className="grid h-full w-full place-items-center rounded-full bg-[var(--surface)] p-[3px]">
-                        <Avatar src={group.profile?.avatar_url} name={name} type={group.profile?.avatar_type} emoji={group.profile?.avatar_emoji} size={52} />
+                        <Avatar src={group.profile?.avatar_url} name={name} type={group.profile?.avatar_type} emoji={group.profile?.avatar_emoji} size={56} />
                       </span>
                     </span>
-                    <span className="w-full truncate text-[10px] font-medium text-white/75">{name}</span>
+                    <span className="w-full truncate text-[10px] font-medium text-white/90">{name}</span>
                   </button>
                 );
               })}
-              {!loading && groups.filter((group) => group.userId !== user?.id).length === 0 && <p className="flex min-h-[84px] min-w-[190px] items-center justify-center text-center text-xs text-white/45">{t('storiesEmpty')}</p>}
+              {!loading && followedGroups.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/discover')}
+                  className="flex min-h-[64px] min-w-[190px] flex-1 items-center justify-center px-3 text-center text-xs font-medium text-gold-300/80 transition hover:text-gold-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+                >
+                  {t('storiesEmpty')}
+                </button>
+              )}
             </div>
             {storyError && <p role="alert" className="mt-3 rounded-xl border border-[var(--error)]/20 bg-[var(--error)]/[0.06] px-3 py-2 text-xs text-[var(--error)]">{storyError}</p>}
           </>

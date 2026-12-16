@@ -1,13 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { createPortal } from 'react-dom';
-import { ArrowLeftRight, BadgeCheck, Bell, CircleUserRound, Gamepad2, Heart, Loader2, MessageCircle, MessagesSquare, Radio, Search, Settings2, Sparkles, UserRound, UserRoundPlus, Video, WandSparkles } from 'lucide-react';
+import { ArrowLeftRight, BadgeCheck, Bell, CircleUserRound, Gamepad2, Heart, Loader2, MessageCircle, Radio, Search, Settings2, Sparkles, UserRound, UserRoundPlus, Video } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 import { DSLogo } from '@/components/icons/BrandIcons';
 import Avatar from '@/components/Avatar';
 import { getStoredLanguage, translate } from '@/lib/i18n';
-import { useMessages } from '@/context/MessagesContext';
 import { appFeatures } from '@/lib/appFeatures';
 
 interface ActivityItem {
@@ -32,9 +31,9 @@ interface NotificationRow {
 
 export default function Navbar({ direction, onToggleDirection }: { direction: 'rtl' | 'ltr'; onToggleDirection: () => void }) {
   const { user, profile } = useAuth();
-  const { unreadCount } = useMessages();
   const navigate = useNavigate();
   const location = useLocation();
+  const isFeedPage = location.pathname === '/feed';
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
@@ -263,7 +262,7 @@ export default function Navbar({ direction, onToggleDirection }: { direction: 'r
   };
 
   return (
-    <header className="sticky top-0 z-30 h-[var(--desktop-header-height)] border-b border-white/[0.08] bg-[var(--bg)]/95 px-3 backdrop-blur-2xl sm:px-6">
+    <header className={`${isFeedPage ? 'hidden md:block' : 'sticky'} top-0 z-30 h-[var(--desktop-header-height)] border-b border-white/[0.08] bg-[var(--bg)]/95 px-3 backdrop-blur-2xl sm:px-6`}>
       <div className="mx-auto flex h-full max-w-[1500px] items-center justify-between gap-3" dir="ltr">
         <Link to="/feed" className="flex min-w-0 items-center gap-3" aria-label="Deep-Signal, home">
           <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl border border-violet-400/20 bg-gradient-to-br from-violet-500/20 to-blue-500/10 shadow-[0_0_26px_rgba(124,58,237,.16)]">
@@ -280,11 +279,6 @@ export default function Navbar({ direction, onToggleDirection }: { direction: 'r
             <Search className="h-[21px] w-[21px]" />
             <span className="hidden min-w-0 flex-1 truncate text-right text-xs font-medium text-white/45 md:block">{t('searchPlaceholder')}</span>
           </Link>
-          <Link to="/chat" state={{ messengerReturnTo: `${location.pathname}${location.search}` }} aria-label={unreadCount > 0 ? `الرسائل، ${unreadCount} غير مقروءة` : 'الرسائل'} title="الرسائل" className="relative grid h-10 w-10 place-items-center rounded-full text-white/75 transition hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">
-            <MessagesSquare className="h-[21px] w-[21px]" />
-            {unreadCount > 0 && <span className="absolute -right-1 -top-1 grid min-h-[17px] min-w-[17px] place-items-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white">{unreadCount > 99 ? '99+' : unreadCount}</span>}
-          </Link>
-
           <div className="relative">
             <button ref={notificationTriggerRef} type="button" onClick={() => setNotificationsOpen((open) => !open)} aria-label="فتح الإشعارات" aria-expanded={notificationsOpen} aria-controls={notificationsOpen ? 'notifications-panel' : undefined} className={`relative hidden h-10 w-10 place-items-center rounded-full transition md:grid ${notificationsOpen ? 'bg-white/10 text-white' : 'text-white/65 hover:bg-white/[0.07] hover:text-white'}`}>
               <Bell className="h-[20px] w-[20px]" />
@@ -323,7 +317,6 @@ export default function Navbar({ direction, onToggleDirection }: { direction: 'r
                 <Link role="menuitem" to="/reels" onClick={() => setProfileMenuOpen(false)} className="flex h-10 items-center gap-2 rounded-lg px-3 text-sm transition hover:bg-white/[0.06]"><Video className="h-4 w-4 text-violet-300" /> ريلز</Link>
                 {appFeatures.games && <Link role="menuitem" to="/games" onClick={() => setProfileMenuOpen(false)} className="flex h-10 items-center gap-2 rounded-lg px-3 text-sm transition hover:bg-white/[0.06]"><Gamepad2 className="h-4 w-4 text-violet-300" /> الألعاب</Link>}
                 {appFeatures.jokalAI && <Link role="menuitem" to="/jokal" onClick={() => setProfileMenuOpen(false)} className="flex h-10 items-center gap-2 rounded-lg px-3 text-sm transition hover:bg-white/[0.06]"><Sparkles className="h-4 w-4 text-violet-300" /> Jokal AI</Link>}
-                {appFeatures.avatarStudio && <Link role="menuitem" to="/avatar-studio" onClick={() => setProfileMenuOpen(false)} className="flex h-10 items-center gap-2 rounded-lg px-3 text-sm transition hover:bg-white/[0.06]"><WandSparkles className="h-4 w-4 text-violet-300" /> استوديو الأفاتار</Link>}
                 <Link role="menuitem" to="/settings" onClick={() => setProfileMenuOpen(false)} className="flex h-10 items-center gap-2 rounded-lg px-3 text-sm transition hover:bg-white/[0.06]"><Settings2 className="h-4 w-4 text-violet-300" /> الإعدادات</Link>
               </div>, document.body
             )}
